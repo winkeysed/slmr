@@ -1,0 +1,364 @@
+# Релиз slmr: тесты -> сборка Windows x64 -> ZIP -> GitHub Release.
+#
+# Куда положить: .github/workflows/release.yml
+# Как запустить: Actions -> Release -> Run workflow, ветка main, версия (например v1.0.0).
+#
+# Порядок и гарантии:
+#   1. prepare  — запуск только из main, версия вида vX.Y.Z, такого тега и релиза ещё нет.
+#   2. web      — node-тесты и три браузерных Python-теста (Playwright + Chromium).
+#   3. windows  — версия совпадает с Cargo.toml и tauri.conf.json, cargo test --workspace,
+#                 бенчмарк Chrome, release-сборка slmr-web.exe, упаковка и проверка ZIP.
+#   4. publish  — только если ВСЁ выше прошло успешно: создаёт тег на проверенном коммите
+#                 и релиз с одним файлом slmr-<версия>-windows-x64.zip.
+# Любой упавший тест, сборка или упаковка останавливает workflow: релиз не создаётся.
+# Существующий тег или релиз никогда не перезаписываются.
+#
+# --skip-evidence отключает только отправку метрик в Qualia, а не проверки бенчмарка.
+
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия релиза, например v1.0.0 (должна совпадать с version в Cargo.toml)"
+        required: true
+        default: "v1.0.0"
+        type: string
+
+# По умолчанию у всех задач только чтение. Право записи есть только у publish.
+permissions:
+  contents: read
+
+# Два релиза одной версии одновременно не запускаются.
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Проверка запуска
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Ветка, формат версии, отсутствие тега и релиза
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Релиз выпускается только из main, а запущен из $REF"
+            exit 1
+          fi
+
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Версия должна быть вида v1.2.3, получено: '$VERSION'"
+            exit 1
+          fi
+
+          # 404 — объекта нет (то, что нужно). Любая другая ошибка API — тоже стоп.
+          check_absent() {
+            local what="$1" path="$2" out
+            if out=$(gh api "$path" 2>&1); then
+              echo "::error::$what $VERSION уже существует. Перезапись запрещена: выберите новую версию."
+              exit 1
+            fi
+            if ! grep -q "HTTP 404" <<<"$out"; then
+              echo "::error::Не удалось проверить $what $VERSION: $out"
+              exit 1
+            fi
+          }
+          check_absent "Тег"   "repos/$REPO/git/ref/tags/$VERSION"
+          check_absent "Релиз" "repos/$REPO/releases/tags/$VERSION"
+
+          echo "Версия $VERSION, коммит $SHA"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+  web:
+    name: Тесты веб-плеера
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Код проверяемого коммита
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Playwright и Chromium
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check "playwright==1.66.0"
+          python -m playwright install --with-deps chromium
+
+      # Каждый тест — отдельный шаг: ненулевой код выхода сразу роняет задачу.
+      - name: node --test tests/web-player.test.js
+        run: node --test tests/web-player.test.js
+
+      - name: tests/web-player-browser.py
+        run: python tests/web-player-browser.py
+
+      - name: tests/web-player-effects.py
+        run: python tests/web-player-effects.py
+
+      - name: tests/web-player-regressions.py
+        run: python tests/web-player-regressions.py
+
+      - name: Скриншоты тестов (для разбора)
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: web-test-screenshots
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows:
+    name: Rust-тесты и сборка Windows x64
+    needs: [prepare, web]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      zip_name: ${{ steps.package.outputs.zip_name }}
+      zip_sha256: ${{ steps.package.outputs.zip_sha256 }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Код проверяемого коммита
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Playwright для установленного Google Chrome
+        run: python -m pip install --disable-pip-version-check "playwright==1.66.0"
+      - name: Бенчмарк очереди в Chrome
+        run: |
+          if (-not (Test-Path 'C:\Program Files\Google\Chrome\Application\chrome.exe')) {
+            throw 'Не найден Google Chrome, нужный для web-player-performance.py'
+          }
+          python tests/web-player-performance.py --approach release --skip-evidence
+          if ($LASTEXITCODE -ne 0) { throw "Ошибка бенчмарка: $LASTEXITCODE" }
+
+      # pwsh сам проверяет код выхода только последней команды шага,
+      # поэтому после каждой внешней программы здесь явная проверка $LASTEXITCODE.
+      - name: Rust из rust-toolchain.toml
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install завершился с кодом $LASTEXITCODE" }
+          $info = rustc -vV
+          if ($LASTEXITCODE -ne 0) { throw "rustc -vV завершился с кодом $LASTEXITCODE" }
+          $info
+          if (-not ($info -match '^host: x86_64-pc-windows-msvc$')) {
+            throw "Ожидалась сборка под x86_64-pc-windows-msvc"
+          }
+          cargo --version
+          if ($LASTEXITCODE -ne 0) { throw "cargo --version завершился с кодом $LASTEXITCODE" }
+
+      - name: Версия совпадает с Cargo.toml и tauri.conf.json
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = $env:VERSION.Substring(1)   # v1.0.0 -> 1.0.0
+          $json = cargo metadata --format-version 1 --no-deps --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata завершился с кодом $LASTEXITCODE" }
+          $pkg = ($json | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'slmm-webview' }
+          if (-not $pkg) { throw "Пакет slmm-webview не найден в workspace" }
+          $tauri = (Get-Content crates/slmm-webview/tauri.conf.json -Raw | ConvertFrom-Json).version
+          "Cargo: $($pkg.version), tauri.conf.json: $tauri, релиз: $env:VERSION"
+          if ($pkg.version -ne $expected) { throw "Cargo.toml: $($pkg.version), а релиз $env:VERSION" }
+          if ($tauri -ne $expected) { throw "tauri.conf.json: $tauri, а релиз $env:VERSION" }
+
+      - name: cargo test --workspace
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo test завершился с кодом $LASTEXITCODE" }
+
+      - name: cargo build --release (slmr-web.exe)
+        run: |
+          cargo build --release -p slmm-webview --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build завершился с кодом $LASTEXITCODE" }
+
+      - name: Упаковка и проверка ZIP
+        id: package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          # Проверка, что файл — PE-образ для x64 (machine = 0x8664).
+          function Assert-PeX64([string] $path) {
+            $bytes = [IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "$path не PE-файл" }
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x00004550) { throw "${path}: нет PE-заголовка" }
+            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+            if ($machine -ne 0x8664) { throw ("{0}: не x64 (machine = 0x{1:X4})" -f $path, $machine) }
+          }
+
+          $name  = "slmr-$env:VERSION-windows-x64"
+          $stage = Join-Path $env:RUNNER_TEMP $name
+          $zip   = Join-Path $env:RUNNER_TEMP "$name.zip"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          if (Test-Path $zip)   { Remove-Item $zip -Force }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+
+          # Источник -> имя в архиве. Ровно эти три файла, ничего лишнего.
+          $files = [ordered]@{
+            'target/release/slmr-web.exe' = 'slmr-web.exe'
+            'dist/WebView2Loader.dll'     = 'WebView2Loader.dll'
+            'LICENSE'                     = 'LICENSE'
+          }
+          foreach ($source in $files.Keys) {
+            if (-not (Test-Path $source -PathType Leaf)) { throw "Нет файла $source" }
+            if ((Get-Item $source).Length -eq 0) { throw "Пустой файл $source" }
+            Copy-Item $source (Join-Path $stage $files[$source])
+          }
+          Assert-PeX64 (Join-Path $stage 'slmr-web.exe')
+          Assert-PeX64 (Join-Path $stage 'WebView2Loader.dll')
+
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+
+          # Перечитываем архив: состав и размеры должны совпасть с исходными файлами.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+            $wanted  = @($files.Values | Sort-Object)
+            if (($entries -join '|') -ne ($wanted -join '|')) {
+              throw "Состав ZIP: $($entries -join ', '); ожидалось: $($wanted -join ', ')"
+            }
+            foreach ($entry in $archive.Entries) {
+              $original = (Get-Item (Join-Path $stage $entry.FullName)).Length
+              if ($entry.Length -ne $original) { throw "$($entry.FullName): $($entry.Length) байт в ZIP, а должно быть $original" }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Get-ChildItem $stage | Format-Table Name, Length
+          "ZIP: $zip"
+          "SHA-256: $hash"
+          "zip_name=$name.zip"  | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_sha256=$hash"    | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_path=$zip"       | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: ZIP во временное хранилище workflow
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-zip
+          path: ${{ steps.package.outputs.zip_path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Публикация релиза
+    # needs без if: publish запускается только при успехе всех трёх задач.
+    needs: [prepare, web, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # создать тег и релиз; больше ничего
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      ZIP: ${{ needs.windows.outputs.zip_name }}
+      ZIP_SHA256: ${{ needs.windows.outputs.zip_sha256 }}
+    steps:
+      - name: Забрать ZIP из сборки
+        uses: actions/download-artifact@v7
+        with:
+          name: release-zip
+          path: release
+
+      - name: Проверить ZIP перед публикацией
+        run: |
+          set -euo pipefail
+          count=$(find release -type f | wc -l)
+          if [ "$count" -ne 1 ] || [ ! -f "release/$ZIP" ]; then
+            echo "::error::Ожидался ровно один файл release/$ZIP, найдено:"
+            find release -type f
+            exit 1
+          fi
+          actual=$(sha256sum "release/$ZIP" | cut -d' ' -f1)
+          if [ "$actual" != "$ZIP_SHA256" ]; then
+            echo "::error::SHA-256 не совпадает: собрано $ZIP_SHA256, получено $actual"
+            exit 1
+          fi
+          unzip -t "release/$ZIP"
+
+      - name: Создать тег и релиз
+        run: |
+          set -euo pipefail
+
+          # Повторная проверка прямо перед записью: тег мог появиться, пока шли тесты.
+          if out=$(gh api "repos/$REPO/git/ref/tags/$VERSION" 2>&1); then
+            echo "::error::Тег $VERSION появился во время сборки. Перезапись запрещена."
+            exit 1
+          elif ! grep -q "HTTP 404" <<<"$out"; then
+            echo "::error::Не удалось проверить тег $VERSION: $out"
+            exit 1
+          fi
+
+          {
+            echo "Сборка Windows x64 из коммита $SHA."
+            echo
+            echo "Распакуйте архив и запустите \`slmr-web.exe\`, не отделяя его от \`WebView2Loader.dll\`."
+            echo "Нужен Microsoft Edge WebView2 Runtime (обычно уже есть в Windows 10/11)."
+            echo
+            echo "SHA-256 \`$ZIP\`: \`$ZIP_SHA256\`"
+          } > notes.md
+
+          # --target с полным SHA: тег создаётся ровно на проверенном коммите.
+          gh release create "$VERSION" "release/$ZIP" \
+            --repo "$REPO" \
+            --target "$SHA" \
+            --title "slmr $VERSION" \
+            --notes-file notes.md
+
+      - name: Проверить опубликованный релиз
+        run: |
+          set -euo pipefail
+          tag_sha=$(gh api "repos/$REPO/git/ref/tags/$VERSION" --jq '.object.sha')
+          if [ "$tag_sha" != "$SHA" ]; then
+            echo "::error::Тег $VERSION указывает на $tag_sha, а проверен $SHA"
+            exit 1
+          fi
+          assets=$(gh release view "$VERSION" --repo "$REPO" --json assets --jq '[.assets[].name] | join(",")')
+          if [ "$assets" != "$ZIP" ]; then
+            echo "::error::В релизе файлы '$assets', ожидался только '$ZIP'"
+            exit 1
+          fi
+          gh release view "$VERSION" --repo "$REPO" --json url --jq '.url'
