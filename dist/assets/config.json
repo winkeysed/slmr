@@ -1,0 +1,201 @@
+{
+  "version": 7,
+  "volume": 16,
+  "resume": true,
+  "session": {
+    "track": "2446396221",
+    "position": 0
+  },
+  "paths": {
+    "music": "",
+    "lyrics": "",
+    "art": ""
+  },
+  "lyrics": {
+    "mode": "normal",
+    "lines": 15,
+    "offsets": {}
+  },
+  "theme": {
+    "name": "mono",
+    "colors": {}
+  },
+  "view": {
+    "layout": "normal",
+    "bars": "lines",
+    "artScale": 100,
+    "artSpeed": 100,
+    "center": true
+  },
+  "net": {
+    "proxy": "http://127.0.0.1:40000",
+    "proxyBypass": "",
+    "connectTimeoutMs": 15000,
+    "receiveTimeoutMs": 30000,
+    "requestBudgetMs": 120000,
+    "retries": 3,
+    "userAgent": "SLMM/1.0",
+    "cacheDir": "",
+    "cacheLimitMb": 0
+  },
+  "queue": {
+    "selected": 13,
+    "items": [
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\Общество Мертвых Поэтов (VILLIAN Aarne).mp3",
+        "title": "Общество Мертвых Поэтов",
+        "artist": "VILLIAN Aarne",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\Случайно Наступил На Шприц (VILLIAN).mp3",
+        "title": "Случайно Наступил На Шприц",
+        "artist": "VILLIAN",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\барыга (madk1d).mp3",
+        "title": "барыга",
+        "artist": "madk1d",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\династия (VILLIAN, madk1d).mp3",
+        "title": "династия",
+        "artist": "VILLIAN, madk1d",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\пьяный (темынй принц).mp3",
+        "title": "пьяный",
+        "artist": "темынй принц",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\так похуй (madk1d).mp3",
+        "title": "так похуй",
+        "artist": "madk1d",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\тупой 2 (юпи, boogshi).mp3",
+        "title": "тупой 2",
+        "artist": "юпи, boogshi",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\across the sea (hadashi).mp3",
+        "title": "across the sea",
+        "artist": "hadashi",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\pedobear (темный принц).mp3",
+        "title": "pedobear",
+        "artist": "темный принц",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\sv moscow (королевский-XVII).mp3",
+        "title": "sv moscow",
+        "artist": "королевский-XVII",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "local",
+        "id": "C:\\Users\\raterPro\\Desktop\\SlMM\\assets\\music\\I Just Threw Out The Love Of My Dreams (weezer).mp3",
+        "title": "I Just Threw Out The Love Of My Dreams",
+        "artist": "weezer",
+        "durationMs": 0,
+        "preview": false,
+        "state": "ready",
+        "progress": 0
+      },
+      {
+        "source": "soundcloud",
+        "id": "2380283604",
+        "title": "Weezer - Across the sea (Best part + Bass boosted)",
+        "artist": "Rayzen",
+        "durationMs": 61184,
+        "preview": false,
+        "state": "error",
+        "progress": 0,
+        "error": "не удалось создать временный файл",
+        "sourceUrl": "https://soundcloud.com/oizen-sosuke/beba"
+      },
+      {
+        "source": "soundcloud",
+        "id": "2370962330",
+        "title": "1 Tab + 1 Tab",
+        "artist": "gothviolence",
+        "durationMs": 99321,
+        "preview": false,
+        "state": "unavailable",
+        "progress": 0,
+        "error": "SoundCloud: трек защищён DRM и недоступен для скачивания",
+        "sourceUrl": "https://soundcloud.com/gothviolence-music/1-tab-1-tab"
+      },
+      {
+        "source": "soundcloud",
+        "id": "2446396221",
+        "title": "Amotti - Bleed (sped up & bass boosted)",
+        "artist": "icantfeelmyface",
+        "durationMs": 59161,
+        "preview": false,
+        "state": "error",
+        "progress": 0,
+        "error": "не удалось создать временный файл",
+        "sourceUrl": "https://soundcloud.com/yemlihag10/amotti-bleed-sped-up-bass"
+      }
+    ]
+  },
+  "sources": {
+    "soundcloud": {
+      "enabled": true,
+      "clientId": ""
+    },
+    "lrclib": {
+      "enabled": true
+    }
+  }
+}

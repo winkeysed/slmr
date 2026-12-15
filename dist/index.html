@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="qualia-dashboard" content="1">
+  <meta name="theme-color" content="#0c0c0c">
+  <title>slmr — веб-плеер</title>
+  <link rel="icon" href="assets/slmr.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body data-mobile-view="queue" data-stage="lyrics">
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5h6l2-2h9v13h-17z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4 4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12M9 9l11-2"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h4v14H7zM14 5h4v14h-4z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M4 7h3l10 10h3M4 17h3l3-3M14 10l3-3h3M17 4l3 3-3 3M17 14l3 3-3 3"/></symbol>
+    <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M5 12V9a3 3 0 0 1 3-3h10M15 3l3 3-3 3M19 12v3a3 3 0 0 1-3 3H6M9 21l-3-3 3-3"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 10h4l5-5v14l-5-5H4zM17 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 10h4l5-5v14l-5-5H4zM17 10l5 5M22 10l-5 5"/></symbol>
+    <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h10M4 11h10M4 16h7M17 13l4 3-4 3z"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 19h14"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24"><path d="M8 8V5h11v11h-3M5 8h11v11H5z"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.5 17.5h9.5a3.5 3.5 0 0 0 .5-6.96A5.2 5.2 0 0 0 7.4 9.3a3.6 3.6 0 0 0 .1 8.2z"/><path d="M4 13.5v3M6.5 11.5v5"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2l2-5 3 10 3-12 3 9 2-2h3"/></symbol>
+    <symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 18v-5M9 18V8M13 18v-8M17 18V6M21 18v-4"/></symbol>
+    <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5" stroke-dasharray="6 4"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 0 0-5.66-5.66L11.2 7.1M14 10a4 4 0 0 0-5.66 0l-2.83 2.83a4 4 0 0 0 5.66 5.66l1.62-1.6"/></symbol>
+    <symbol id="i-list-plus" viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M17 14v6M14 17h6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-fullscreen-exit" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+  </svg>
+
+  <div class="window-resize resize-n" data-resize-direction="North" aria-hidden="true"></div>
+  <div class="window-resize resize-ne" data-resize-direction="NorthEast" aria-hidden="true"></div>
+  <div class="window-resize resize-e" data-resize-direction="East" aria-hidden="true"></div>
+  <div class="window-resize resize-se" data-resize-direction="SouthEast" aria-hidden="true"></div>
+  <div class="window-resize resize-s" data-resize-direction="South" aria-hidden="true"></div>
+  <div class="window-resize resize-sw" data-resize-direction="SouthWest" aria-hidden="true"></div>
+  <div class="window-resize resize-w" data-resize-direction="West" aria-hidden="true"></div>
+  <div class="window-resize resize-nw" data-resize-direction="NorthWest" aria-hidden="true"></div>
+
+  <header class="topbar" id="topbar">
+    <div class="brand" aria-label="slmr web">
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+        <rect class="brand-tile" x="2" y="2" width="60" height="60" rx="12"/>
+        <path class="brand-glyph" d="M31 14H20C14 14 10 18 10 23C10 28 14 31 20 31H23C29 31 33 34 33 39C33 44 29 47 23 47H10"/>
+        <rect class="brand-cursor" x="38" y="41" width="13" height="5"/>
+      </svg>
+      <span>slmr</span><span class="brand-tag">web</span>
+    </div>
+
+    <div class="stage-switcher" role="tablist" aria-label="Вкладки интерфейса">
+      <button class="stage-tab active" id="tab-lyrics" type="button" role="tab" aria-selected="true" data-stage-tab="lyrics">
+        <svg><use href="#i-lyrics"/></svg><span>Плеер</span>
+      </button>
+      <button class="stage-tab" id="tab-soundcloud" type="button" role="tab" aria-selected="false" data-stage-tab="soundcloud">
+        <svg><use href="#i-cloud"/></svg><span>SoundCloud</span><span class="stage-badge">beta</span>
+      </button>
+    </div>
+
+    <div class="topbar-right">
+      <div class="top-actions">
+        <button class="button button-quiet" id="add-folder" type="button" title="Выбрать папку с музыкой и текстами">
+          <svg><use href="#i-folder"/></svg><span>Папка</span>
+        </button>
+        <button class="button button-primary" id="add-files" type="button">
+          <svg><use href="#i-plus"/></svg><span>Добавить музыку</span>
+        </button>
+      </div>
+      <div class="window-controls" id="window-controls" aria-label="Управление окном" hidden>
+        <button class="window-button" id="window-minimize" type="button" title="Свернуть" aria-label="Свернуть окно"><svg><use href="#i-minus"/></svg></button>
+        <button class="window-button" id="window-maximize" type="button" title="Развернуть или восстановить" aria-label="Развернуть или восстановить окно"><svg><use id="window-maximize-icon" href="#i-maximize"/></svg></button>
+        <button class="window-button window-close" id="window-close" type="button" title="Закрыть" aria-label="Закрыть окно"><svg><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="library" id="library-panel" aria-label="Очередь треков">
+      <div class="library-head">
+        <div class="library-head-copy">
+          <p class="kicker">Библиотека</p>
+          <h1>Очередь <span class="track-count" id="track-count">0 треков</span></h1>
+          <p class="queue-meta" id="queue-duration" hidden></p>
+        </div>
+        <button class="icon-button" id="clear-queue" type="button" title="Очистить очередь" aria-label="Очистить очередь" disabled>
+          <svg><use href="#i-trash"/></svg>
+        </button>
+      </div>
+
+      <label class="search-field" for="search-input">
+        <svg><use href="#i-search"/></svg>
+        <input id="search-input" type="search" placeholder="Название или исполнитель" autocomplete="off">
+        <button class="field-clear" id="clear-search" type="button" title="Очистить поиск" aria-label="Очистить поиск" hidden>
+          <svg><use href="#i-x"/></svg>
+        </button>
+        <kbd>/</kbd>
+      </label>
+
+      <div class="library-empty" id="library-empty">
+        <div class="empty-frame">
+          <div class="empty-icon"><svg><use href="#i-music"/></svg></div>
+          <h2>Музыка остаётся у вас</h2>
+          <p>Выберите файлы или перетащите их сюда. Ничего не загружается на сервер.</p>
+          <div class="empty-actions">
+            <button class="button button-primary" id="empty-add" type="button">Выбрать файлы</button>
+            <button class="button button-quiet" id="empty-soundcloud" type="button">
+              <svg><use href="#i-cloud"/></svg><span>SoundCloud</span>
+            </button>
+          </div>
+          <div class="format-tags" aria-label="Поддерживаемые форматы">
+            <span>MP3</span><span>FLAC</span><span>WAV</span><span>M4A</span><span>OGG</span><span>LRC</span>
+          </div>
+        </div>
+      </div>
+      <ol class="track-list" id="track-list"></ol>
+      <div class="no-results" id="no-results" hidden>
+        <p>Ничего не найдено в очереди</p>
+        <button class="button button-quiet" id="search-in-soundcloud" type="button">
+          <svg><use href="#i-cloud"/></svg><span>Искать в SoundCloud</span><svg><use href="#i-arrow-right"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <section class="lyrics-panel" id="lyrics-panel" aria-label="Текст текущего трека">
+      <div class="stage-halo" id="stage-halo" aria-hidden="true"></div>
+
+      <button class="cinema-exit" id="fullscreen-exit" type="button" title="Выйти из полноэкранного режима" aria-label="Выйти из полноэкранного режима" hidden>
+        <svg><use href="#i-fullscreen-exit"/></svg><span>Выйти</span>
+      </button>
+
+      <header class="now-header">
+        <div class="now-identity">
+          <div class="now-emblem" id="now-emblem" aria-hidden="true">
+            <svg class="emblem-disc"><use href="#i-disc"/></svg>
+          </div>
+          <div class="now-copy">
+            <p class="kicker">Сейчас играет</p>
+            <h2 id="lyrics-track-title">Ничего не играет</h2>
+            <p class="now-artist" id="lyrics-track-artist">Добавьте музыку, чтобы начать</p>
+            <div class="now-meta" id="now-meta" hidden>
+              <span class="meta-pill" id="now-format-badge" hidden></span>
+              <span class="meta-pill" id="now-lyrics-badge" hidden></span>
+              <span class="meta-pill meta-pill-strong" id="now-rate-badge" hidden></span>
+              <span class="meta-pill meta-pill-strong" id="now-fx-badge" hidden></span>
+            </div>
+          </div>
+        </div>
+        <div class="lyrics-actions">
+          <button class="button button-quiet" id="find-lyrics" type="button" title="Искать текст на lrclib.net" disabled>
+            <svg><use href="#i-globe"/></svg><span>Найти текст</span>
+          </button>
+          <button class="button button-quiet" id="add-lyrics" type="button" disabled>
+            <svg><use href="#i-plus"/></svg><span>Добавить .lrc</span>
+          </button>
+          <button class="button button-quiet" id="download-lyrics" type="button" title="Сохранить текст на компьютер" disabled>
+            <svg><use href="#i-download"/></svg><span>Скачать LRC</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="visualizer-strip" id="visualizer-strip" data-viz="bars">
+        <canvas class="visualizer-canvas" id="visualizer-canvas" aria-hidden="true"></canvas>
+        <div class="visualizer-controls" role="group" aria-label="Режим визуализатора">
+          <button class="viz-pill active" type="button" data-viz-mode="bars" title="Спектр частот">
+            <svg><use href="#i-bars"/></svg><span>Спектр</span>
+          </button>
+          <button class="viz-pill" type="button" data-viz-mode="wave" title="Осциллограф">
+            <svg><use href="#i-wave"/></svg><span>Волна</span>
+          </button>
+          <button class="viz-pill" type="button" data-viz-mode="off" title="Скрыть визуализатор">
+            <span>Выкл</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="offset-control" id="offset-control" hidden>
+        <span class="offset-source" id="lyrics-source-badge" hidden></span>
+        <span>Сдвиг текста</span>
+        <button class="offset-step" id="offset-down-big" type="button" title="Текст раньше на 1 с (<)" aria-label="Текст раньше на 1 секунду">−1 с</button>
+        <button class="icon-button" id="offset-down" type="button" title="Текст раньше на 0,1 с (,)" aria-label="Текст раньше на 0,1 секунды"><svg><use href="#i-minus"/></svg></button>
+        <button class="offset-value" id="offset-reset" type="button" title="Сбросить сдвиг">0,0 с</button>
+        <button class="icon-button" id="offset-up" type="button" title="Текст позже на 0,1 с (.)" aria-label="Текст позже на 0,1 секунды"><svg><use href="#i-plus"/></svg></button>
+        <button class="offset-step" id="offset-up-big" type="button" title="Текст позже на 1 с (>)" aria-label="Текст позже на 1 секунду">+1 с</button>
+      </div>
+
+      <div class="lyrics-scroll" id="lyrics-scroll">
+        <div class="lyrics-empty" id="lyrics-empty">
+          <svg><use href="#i-lyrics"/></svg>
+          <p>Здесь появится текст песни</p>
+          <span>Добавьте .lrc вместе с музыкой или найдите текст в LRCLIB.</span>
+        </div>
+        <div class="lyrics-lines" id="lyrics-lines"></div>
+      </div>
+    </section>
+
+    <section class="soundcloud-panel" id="soundcloud-panel" aria-label="Поиск в SoundCloud">
+      <header class="sc-header">
+        <div class="sc-title-block">
+          <p class="kicker">Онлайн-источник · в разработке</p>
+          <div class="sc-heading-row">
+            <h2>SoundCloud</h2>
+            <span class="sc-status-pill" id="sc-status-pill">Режим макета</span>
+          </div>
+        </div>
+        <button class="button button-quiet" id="sc-config-toggle" type="button" aria-expanded="false" aria-controls="sc-config-panel">
+          <svg><use href="#i-sliders"/></svg><span>Источник / API</span>
+        </button>
+      </header>
+
+      <div class="sc-config-panel" id="sc-config-panel" hidden>
+        <div class="sc-config-top">
+          <div>
+            <strong>Провайдер SoundCloud: <span id="sc-mode-label">Локальный макет (без API)</span></strong>
+            <p>Интерфейс готов к подключению Tauri-команды <code>soundcloud_search</code> или собственного HTTP-прокси. Без бэкенда показываются демонстрационные карточки.</p>
+          </div>
+          <div class="sc-readiness">
+            <span class="ready-chip done">Поиск и фильтры</span>
+            <span class="ready-chip done">Разбор URL</span>
+            <span class="ready-chip done">Адаптер SlmrSoundCloud</span>
+            <span class="ready-chip">HLS-поток (бэкенд)</span>
+          </div>
+        </div>
+        <div class="sc-endpoint-row">
+          <input id="sc-endpoint-input" type="url" placeholder="http://localhost:8787/api/soundcloud/search" autocomplete="off" aria-label="Адрес прокси API SoundCloud">
+          <button class="button button-primary" id="sc-endpoint-save" type="button">Сохранить</button>
+          <button class="button button-quiet" id="sc-endpoint-reset" type="button">Сбросить</button>
+        </div>
+      </div>
+
+      <form class="sc-search-wrap" id="sc-search-form" novalidate>
+        <div class="sc-search-bar">
+          <svg class="sc-search-icon"><use href="#i-cloud"/></svg>
+          <input id="sc-search-input" type="search" placeholder="Трек, исполнитель или ссылка soundcloud.com/..." autocomplete="off">
+          <button class="field-clear" id="sc-search-clear" type="button" title="Очистить запрос" aria-label="Очистить запрос SoundCloud" hidden>
+            <svg><use href="#i-x"/></svg>
+          </button>
+          <button class="button button-primary sc-submit" id="sc-search-submit" type="submit">
+            <svg><use href="#i-search"/></svg><span>Найти</span>
+          </button>
+        </div>
+        <div class="sc-url-hint" id="sc-url-hint" hidden>
+          <svg><use href="#i-link"/></svg>
+          <span id="sc-url-hint-text"></span>
+        </div>
+      </form>
+
+      <div class="sc-toolbar">
+        <div class="sc-filter-group" role="group" aria-label="Тип результатов">
+          <button class="sc-pill active" type="button" data-sc-kind="all">Все</button>
+          <button class="sc-pill" type="button" data-sc-kind="tracks">Треки</button>
+          <button class="sc-pill" type="button" data-sc-kind="playlists">Плейлисты</button>
+          <button class="sc-pill" type="button" data-sc-kind="artists">Исполнители</button>
+        </div>
+        <div class="sc-toolbar-right">
+          <div class="sc-filter-group" role="group" aria-label="Длительность">
+            <button class="sc-pill active" type="button" data-sc-duration="any">Любая</button>
+            <button class="sc-pill" type="button" data-sc-duration="short">&lt; 3 мин</button>
+            <button class="sc-pill" type="button" data-sc-duration="medium">3–10 мин</button>
+            <button class="sc-pill" type="button" data-sc-duration="long">&gt; 10 мин</button>
+          </div>
+          <div class="sc-filter-group" role="group" aria-label="Сортировка">
+            <button class="sc-pill active" type="button" data-sc-sort="relevance">Релевантные</button>
+            <button class="sc-pill" type="button" data-sc-sort="popular">Популярные</button>
+            <button class="sc-pill" type="button" data-sc-sort="recent">Новые</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sc-scroll" id="sc-scroll">
+        <div class="sc-discover" id="sc-discover">
+          <div class="sc-section" id="sc-recent-block" hidden>
+            <div class="sc-section-head">
+              <h3><svg><use href="#i-clock"/></svg>Недавние запросы</h3>
+              <button class="text-link" id="sc-clear-recent" type="button">Очистить</button>
+            </div>
+            <div class="sc-chips" id="sc-recent-list"></div>
+          </div>
+
+          <div class="sc-section">
+            <div class="sc-section-head">
+              <h3>Быстрые запросы</h3>
+            </div>
+            <div class="sc-chips" id="sc-presets">
+              <button class="sc-chip" type="button" data-sc-preset="ambient monochrome">ambient monochrome</button>
+              <button class="sc-chip" type="button" data-sc-preset="night drive">night drive</button>
+              <button class="sc-chip" type="button" data-sc-preset="lo-fi tape">lo-fi tape</button>
+              <button class="sc-chip" type="button" data-sc-preset="phonk drift">phonk drift</button>
+              <button class="sc-chip" type="button" data-sc-preset="acoustic live">acoustic live</button>
+              <button class="sc-chip sc-chip-url" type="button" data-sc-preset="https://soundcloud.com/monotapes/midnight-echo">
+                <svg><use href="#i-link"/></svg>soundcloud.com/monotapes/midnight-echo
+              </button>
+            </div>
+          </div>
+
+          <div class="sc-roadmap">
+            <article class="sc-feature-card">
+              <span class="sc-step">01</span>
+              <h3>Поиск и прямые ссылки</h3>
+              <p>Поддержка поиска по названию, фильтрации по длительности и разбора ссылок на треки, сеты и профили SoundCloud.</p>
+            </article>
+            <article class="sc-feature-card">
+              <span class="sc-step">02</span>
+              <h3>Единая очередь и HLS</h3>
+              <p>Адаптер <code>SlmrSoundCloud</code> готов принимать реальные потоки от Tauri-бэкенда и добавлять их прямо в очередь.</p>
+            </article>
+            <article class="sc-feature-card">
+              <span class="sc-step">03</span>
+              <h3>Эффекты и синхронные тексты</h3>
+              <p>Онлайн-треки автоматически получат визуализатор, FX-панель, speed up / slow down и поиск текстов в LRCLIB.</p>
+            </article>
+          </div>
+        </div>
+
+        <div class="sc-loading" id="sc-loading" hidden aria-label="Загрузка результатов">
+          <div class="sc-skeleton"></div>
+          <div class="sc-skeleton"></div>
+          <div class="sc-skeleton"></div>
+          <div class="sc-skeleton"></div>
+        </div>
+
+        <div class="sc-results-wrap" id="sc-results-wrap" hidden>
+          <div class="sc-results-head">
+            <span id="sc-results-meta">Найдено: 0</span>
+            <button class="text-link" id="sc-back-discover" type="button">К обзору</button>
+          </div>
+          <div class="sc-preview-banner" id="sc-preview-banner" hidden>
+            <strong>Предпросмотр интерфейса:</strong> показаны демонстрационные карточки. Подключите Tauri-бэкенд или API-прокси в «Источник / API» для живого стриминга SoundCloud.
+          </div>
+          <ol class="sc-results-list" id="sc-results-list"></ol>
+        </div>
+
+        <div class="sc-empty-results" id="sc-empty-results" hidden>
+          <svg><use href="#i-search"/></svg>
+          <p>По выбранным фильтрам ничего не найдено</p>
+          <button class="button button-quiet" id="sc-reset-filters" type="button">Сбросить фильтры</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="mobile-view" aria-label="Раздел плеера">
+    <button class="active" type="button" data-view="queue"><svg><use href="#i-queue"/></svg>Очередь</button>
+    <button type="button" data-view="lyrics"><svg><use href="#i-lyrics"/></svg>Текст</button>
+    <button type="button" data-view="soundcloud"><svg><use href="#i-cloud"/></svg>SoundCloud</button>
+  </nav>
+
+  <footer class="playerbar">
+    <div class="fx-popover" id="fx-popover" role="dialog" aria-label="Аудио-эффекты" hidden>
+      <div class="fx-head">
+        <div>
+          <p class="kicker">Web Audio · Монохромный тракт</p>
+          <h3>Аудио-эффекты</h3>
+        </div>
+        <div class="fx-head-actions">
+          <button class="text-link" id="fx-reset" type="button">Сбросить</button>
+          <button class="icon-button fx-close" id="fx-close" type="button" aria-label="Закрыть панель эффектов"><svg><use href="#i-x"/></svg></button>
+        </div>
+      </div>
+
+      <button class="fx-preset" id="fx-preset-slowed" type="button" aria-pressed="false">
+        <span class="fx-preset-copy">
+          <strong>Slowed + Reverb</strong>
+          <small>0.8× скорость, пониженный тон и объёмный зал в один клик</small>
+        </span>
+        <span class="fx-preset-state" id="fx-preset-state">Выкл</span>
+      </button>
+
+      <div class="fx-grid">
+        <div class="fx-row">
+          <button class="fx-switch" id="fx-reverb" type="button" aria-pressed="false">
+            <span class="fx-dot"></span>
+            <span class="fx-name">Reverb · Зал</span>
+          </button>
+          <div class="fx-slider-wrap">
+            <input id="fx-reverb-mix" class="range fx-range" type="range" min="0.1" max="0.8" step="0.05" value="0.42" aria-label="Глубина реверберации">
+            <span class="fx-value" id="fx-reverb-value">42%</span>
+          </div>
+        </div>
+
+        <div class="fx-row">
+          <button class="fx-switch" id="fx-bass" type="button" aria-pressed="false">
+            <span class="fx-dot"></span>
+            <span class="fx-name">Bass Boost · 85 Гц</span>
+          </button>
+          <div class="fx-slider-wrap">
+            <input id="fx-bass-gain" class="range fx-range" type="range" min="2" max="12" step="1" value="6" aria-label="Усиление баса в децибелах">
+            <span class="fx-value" id="fx-bass-value">+6 dB</span>
+          </div>
+        </div>
+
+        <div class="fx-row fx-row-toggles">
+          <button class="fx-switch" id="fx-lofi" type="button" aria-pressed="false">
+            <span class="fx-dot"></span>
+            <span class="fx-name">Lo-Fi · Винил</span>
+          </button>
+          <button class="fx-switch" id="fx-pan8d" type="button" aria-pressed="false">
+            <span class="fx-dot"></span>
+            <span class="fx-name">8D · Стерео</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="timeline">
+      <span id="current-time">0:00</span>
+      <div class="seek-wrap" id="seek-wrap">
+        <div class="seek-preview" id="seek-preview" hidden>0:00</div>
+        <input id="seek" class="range" type="range" min="0" max="1000" value="0" step="1" aria-label="Позиция трека" disabled>
+      </div>
+      <span id="duration">--:--</span>
+    </div>
+    <div class="player-content">
+      <div class="mini-track">
+        <div class="mini-cover">
+          <svg class="mini-note"><use href="#i-music"/></svg>
+          <span class="mini-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        </div>
+        <div class="mini-copy">
+          <div class="mini-title" id="mini-title">Ничего не играет</div>
+          <div class="mini-artist" id="mini-artist">Выберите музыку</div>
+        </div>
+      </div>
+
+      <div class="playback-controls">
+        <button class="icon-button toggle-dot" id="shuffle" type="button" title="Перемешать" aria-label="Перемешать" aria-pressed="false"><svg><use href="#i-shuffle"/></svg></button>
+        <button class="icon-button" id="previous" type="button" title="Предыдущий трек (P)" aria-label="Предыдущий трек"><svg><use href="#i-prev"/></svg></button>
+        <button class="play-button" id="play" type="button" title="Играть / пауза (Пробел)" aria-label="Играть"><svg><use id="play-icon" href="#i-play"/></svg></button>
+        <button class="icon-button" id="next" type="button" title="Следующий трек (N)" aria-label="Следующий трек"><svg><use href="#i-next"/></svg></button>
+        <button class="icon-button repeat-button toggle-dot" id="repeat" type="button" title="Повтор: выключен (L)" aria-label="Режим повтора" aria-pressed="false"><svg><use href="#i-repeat"/></svg><span id="repeat-badge" hidden>1</span></button>
+      </div>
+
+      <div class="player-options">
+        <button class="fx-button" id="fx-toggle" type="button" title="Аудио-эффекты (Reverb, Bass, Lo-Fi, 8D)" aria-expanded="false" aria-controls="fx-popover">
+          <svg><use href="#i-sliders"/></svg><span>FX</span><em class="fx-count" id="fx-count" hidden>0</em>
+        </button>
+        <div class="speed-group">
+          <button class="speed-button" id="speed-up" type="button" title="Speed up: 1.25×, pitch +3.9 st. Повторный клик вернёт 1×" aria-label="Speed up 1.25 раза" aria-pressed="false">speed up</button>
+          <button class="speed-button" id="slow-down" type="button" title="Slow down: 0.8×, pitch −3.9 st. Повторный клик вернёт 1×" aria-label="Slow down 0.8 раза" aria-pressed="false">slow down</button>
+          <span class="pitch-label" id="pitch" title="Тон меняется вместе со скоростью">pitch 0.0 st</span>
+        </div>
+        <button class="icon-button" id="mute" type="button" title="Без звука (M)" aria-label="Выключить звук"><svg><use id="volume-icon" href="#i-volume"/></svg></button>
+        <input id="volume" class="range volume-range" type="range" min="0" max="1" value="0.8" step="0.01" aria-label="Громкость">
+        <button class="icon-button" id="fullscreen-toggle" type="button" title="Полноэкранный режим" aria-label="Полноэкранный режим" aria-pressed="false">
+          <svg><use id="fullscreen-icon" href="#i-fullscreen"/></svg>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <audio id="audio" preload="metadata"></audio>
+  <input id="file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.lrc,.txt" multiple hidden>
+  <input id="folder-input" type="file" webkitdirectory multiple hidden>
+  <input id="lyrics-input" type="file" accept=".lrc,.txt,text/plain" hidden>
+
+  <div class="drop-overlay" id="drop-overlay" hidden>
+    <div><svg><use href="#i-music"/></svg><strong>Отпустите файлы</strong><span>Музыка и тексты добавятся в очередь</span></div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
