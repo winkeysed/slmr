@@ -85,33 +85,51 @@ def main() -> None:
         assert page.locator("#soundcloud-panel").is_visible()
         assert not page.locator("#lyrics-panel").is_visible()
         assert page.locator("#library-panel").is_visible()
-        page.locator("#sc-search-input").fill("soundcloud.com/monotapes/midnight-echo")
+        # Exercise the real widget URL without depending on the network in CI.
+        page.route("https://w.soundcloud.com/**", lambda route: route.fulfill(body="widget"))
+        page.evaluate("window.open = (...args) => { window.opened = args; }")
+        page.locator("[data-sc-kind='tracks']").click()
+        page.locator("[data-sc-preset='night drive']").click()
+        assert page.evaluate("window.opened") == [
+            "https://soundcloud.com/search/sounds?q=night+drive", "_blank", "noopener,noreferrer"
+        ]
+        assert page.locator(".sc-card").count() == 0
+        assert page.locator("[data-sc-duration='long']").is_hidden()
+        page.evaluate("window.__TAURI__ = {core: {invoke: async (...args) => { window.called = args; }}}")
+        page.locator("[data-sc-kind='artists']").click()
+        page.locator("[data-sc-recent='night drive']").click()
+        assert page.evaluate("window.called") == [
+            "open_soundcloud", {"url": "https://soundcloud.com/search/people?q=night+drive"}
+        ]
+        page.locator("#sc-search-input").fill("soundcloud.com/forss/flickermood?si=example")
         assert page.locator("#sc-url-hint").is_visible()
         page.locator("#sc-search-submit").click()
-        page.wait_for_function("document.querySelectorAll('.sc-card').length === 1")
-        assert page.locator("#sc-preview-banner").is_visible()
-        assert page.locator(".sc-kind-tag").inner_text().lower() == "preview"
-        page.screenshot(path=ARTIFACTS / "slmr-web-soundcloud-url.png", full_page=True)
-
-        page.locator("#sc-back-discover").click()
-        page.locator("[data-sc-preset='night drive']").click()
-        page.wait_for_function("document.querySelectorAll('.sc-card').length === 5")
-        page.locator("[data-sc-kind='tracks']").click()
-        assert page.locator(".sc-card").count() == 3
-        page.locator("[data-sc-duration='long']").click()
-        assert page.locator(".sc-card").count() == 1
-        page.locator("[data-sc-kind='all']").click()
-        page.locator("[data-sc-duration='any']").click()
-        assert page.locator(".sc-card").count() == 5
-        page.screenshot(path=ARTIFACTS / "slmr-web-soundcloud-results.png", full_page=True)
-        page.locator(".sc-action-play").first.click()
-        assert page.locator("#sc-config-panel").is_visible()
+        frame = page.locator("#sc-player iframe")
+        assert frame.is_visible()
+        assert frame.evaluate("f => new URL(f.src).origin") == "https://w.soundcloud.com"
+        assert frame.evaluate("f => new URL(f.src).searchParams.get('url')") == "https://soundcloud.com/forss/flickermood"
+        assert page.locator("#sc-download-tip").is_visible()
+        assert page.locator("#audio").evaluate("a => a.paused")
+        assert page.locator("[data-sc-recent]").count() == 1
+        page.locator("#sc-open-track").click()
+        assert page.evaluate("window.called") == ["open_soundcloud", {"url": "https://soundcloud.com/forss/flickermood"}]
+        assert frame.count() == 0
+        page.locator("#sc-search-input").fill("soundcloud.com/artist/sets/album")
+        page.locator("#sc-search-submit").click()
+        assert frame.is_visible()
+        assert page.locator("#sc-download-tip").is_hidden()
+        page.locator("#sc-close-player").click()
+        assert frame.count() == 0
+        page.locator("[data-sc-kind=all]").click()
+        page.evaluate("delete window.__TAURI__")
+        page.locator("#sc-config-toggle").click()
         page.locator("#sc-endpoint-input").fill("http://localhost:8787/api/soundcloud/search")
         page.locator("#sc-endpoint-save").click()
         assert page.locator("#sc-status-pill").inner_text() == "\u041f\u0440\u043e\u043a\u0441\u0438 API"
         page.locator("#sc-endpoint-reset").click()
-        assert page.locator("#sc-status-pill").inner_text() == "\u0420\u0435\u0436\u0438\u043c \u043c\u0430\u043a\u0435\u0442\u0430"
-        print("PASS: SoundCloud URL parsing, filters, preview and source settings")
+        assert page.locator("#sc-status-pill").is_hidden()
+        page.locator("#sc-config-toggle").click()
+        print("PASS: official SoundCloud routes, widget, track download page and source settings")
 
         encoded_wav = base64.b64encode(wav_bytes()).decode("ascii")
         page.evaluate(
@@ -136,7 +154,7 @@ def main() -> None:
         page.locator("#sc-search-input").fill("adapter query")
         page.locator("#sc-search-submit").click()
         page.wait_for_function("document.querySelectorAll('.sc-card').length === 1")
-        assert not page.locator("#sc-preview-banner").is_visible()
+        assert not page.locator("#sc-player").is_visible()
         page.locator(".sc-action-add").click()
         page.wait_for_function("document.querySelectorAll('.track-item').length === 3")
         page.locator(".sc-action-play").click()

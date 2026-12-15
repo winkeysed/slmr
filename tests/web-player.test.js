@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   activeLyricIndex,
-  buildSoundCloudPreviewResults,
+  soundCloudSearchUrl,
   buildWaveformBars,
   filterSoundCloudResults,
   formatCompactCount,
@@ -113,7 +113,13 @@ test("SoundCloud filters are validated and applied by type and duration", () => 
   assert.deepEqual(normalizeSoundCloudFilters({ kind: "bad", sort: "popular", duration: "bad" }), {
     kind: "all", sort: "popular", duration: "any",
   });
-  const items = buildSoundCloudPreviewResults("night drive");
+  const items = [
+    { kind: "track", duration: 90, plays: 5 },
+    { kind: "track", duration: 255, plays: 7 },
+    { kind: "track", duration: 740, plays: 2 },
+    { kind: "playlist", plays: 9 },
+    { kind: "artist", plays: 4 },
+  ];
   assert.equal(items.length, 5);
   assert.equal(filterSoundCloudResults(items, { kind: "tracks" }).length, 3);
   assert.equal(filterSoundCloudResults(items, { kind: "tracks", duration: "long" }).length, 1);
@@ -123,13 +129,16 @@ test("SoundCloud filters are validated and applied by type and duration", () => 
   assert.ok(popular[0].plays >= popular[popular.length - 1].plays);
 });
 
-test("SoundCloud direct links become one structured preview result", () => {
-  const results = buildSoundCloudPreviewResults("https://soundcloud.com/mono-tapes/midnight-echo");
-  assert.equal(results.length, 1);
-  assert.equal(results[0].title, "Midnight Echo");
-  assert.equal(results[0].artist, "Mono Tapes");
-  assert.equal(results[0].kind, "track");
-  assert.equal(results[0].streamUrl, null);
+test("SoundCloud search targets the official pages and encodes one query", () => {
+  for (const [kind, suffix] of Object.entries({ all: "", tracks: "/sounds", playlists: "/sets", artists: "/people", unknown: "" })) {
+    const url = new URL(soundCloudSearchUrl("  Лето & + #1?  ", kind));
+    assert.equal(url.origin, "https://soundcloud.com");
+    assert.equal(url.pathname, `/search${suffix}`);
+    assert.deepEqual([...url.searchParams], [["q", "Лето & + #1?"]]);
+  }
+  assert.equal(parseSoundCloudUrl("https://soundcloud.com.example.com/a/b"), null);
+  assert.equal(parseSoundCloudUrl("https://soundcloud.com/a/b/s-private"), null);
+  assert.equal(parseSoundCloudUrl("https://soundcloud.com/a/%2fsecret"), null);
 });
 
 test("Monochrome waveform generation is deterministic and bounded", () => {

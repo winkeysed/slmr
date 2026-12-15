@@ -107,6 +107,12 @@
         </button>
       </div>
 
+      <p class="queue-meta" id="remembered-folder" hidden>
+        <svg aria-hidden="true"><use href="#i-folder"/></svg>
+        <span id="folder-name"></span>
+        <button class="text-link" id="restore-folder" type="button" hidden>Восстановить</button>
+        <button class="text-link" id="forget-folder" type="button">Забыть папку</button>
+      </p>
       <label class="search-field" for="search-input">
         <svg><use href="#i-search"/></svg>
         <input id="search-input" type="search" placeholder="Название или исполнитель" autocomplete="off">
@@ -206,19 +212,19 @@
         <div class="sc-title-block">
           <div class="sc-heading-row">
             <h2>SoundCloud</h2>
-            <span class="sc-status-pill" id="sc-status-pill">Режим макета</span>
+            <span class="sc-status-pill" id="sc-status-pill" hidden>Поиск и музыка</span>
           </div>
         </div>
-        <button class="button button-quiet" id="sc-config-toggle" type="button" aria-expanded="false" aria-controls="sc-config-panel">
-          <svg><use href="#i-sliders"/></svg><span>Источник / API</span>
+        <button class="button button-quiet" id="sc-config-toggle" aria-label="Источник поиска" type="button" aria-expanded="false" aria-controls="sc-config-panel">
+          <svg><use href="#i-sliders"/></svg><span>Источник</span>
         </button>
       </header>
 
       <div class="sc-config-panel" id="sc-config-panel" hidden>
         <div class="sc-config-top">
           <div>
-            <strong>Провайдер SoundCloud: <span id="sc-mode-label">Локальный макет (без API)</span></strong>
-            <p>Интерфейс готов к подключению Tauri-команды <code>soundcloud_search</code> или собственного HTTP-прокси. Без бэкенда показываются демонстрационные карточки.</p>
+            <strong>Провайдер SoundCloud: <span id="sc-mode-label">Сайт SoundCloud</span></strong>
+            <p>Для обычного поиска оставьте поле пустым. Если у вас есть свой поисковый прокси, укажите его адрес.</p>
           </div>
         </div>
         <div class="sc-endpoint-row">
@@ -231,7 +237,7 @@
       <form class="sc-search-wrap" id="sc-search-form" novalidate>
         <div class="sc-search-bar">
           <svg class="sc-search-icon"><use href="#i-cloud"/></svg>
-          <input id="sc-search-input" type="search" placeholder="Трек, исполнитель или ссылка soundcloud.com/..." autocomplete="off">
+          <input id="sc-search-input" aria-label="Поиск в SoundCloud" type="search" placeholder="Название, исполнитель или ссылка SoundCloud" autocomplete="off">
           <button class="field-clear" id="sc-search-clear" type="button" title="Очистить запрос" aria-label="Очистить запрос SoundCloud" hidden>
             <svg><use href="#i-x"/></svg>
           </button>
@@ -268,7 +274,21 @@
       </div>
 
       <div class="sc-scroll" id="sc-scroll">
+        <section id="sc-player" hidden aria-label="Прослушивание SoundCloud">
+          <div class="sc-results-head">
+            <span id="sc-player-kind"></span>
+            <button class="text-link" id="sc-close-player" type="button">Закрыть плеер</button>
+          </div>
+          <div id="sc-embed"></div>
+          <div class="sc-open-row">
+            <button class="button button-quiet" id="sc-open-track" type="button">
+              <svg><use href="#i-link"/></svg><span>Открыть на SoundCloud</span>
+            </button>
+            <p class="sc-tip" id="sc-download-tip">Для скачивания войдите в SoundCloud и выберите «Ещё → Скачать файл», если автор разрешил загрузку.</p>
+          </div>
+        </section>
         <div class="sc-discover" id="sc-discover">
+          <p id="sc-search-tip" class="sc-tip"></p>
           <div class="sc-section" id="sc-recent-block" hidden>
             <div class="sc-section-head">
               <h3><svg><use href="#i-clock"/></svg>Недавние запросы</h3>
@@ -287,8 +307,8 @@
               <button class="sc-chip" type="button" data-sc-preset="lo-fi tape">lo-fi tape</button>
               <button class="sc-chip" type="button" data-sc-preset="phonk drift">phonk drift</button>
               <button class="sc-chip" type="button" data-sc-preset="acoustic live">acoustic live</button>
-              <button class="sc-chip sc-chip-url" type="button" data-sc-preset="https://soundcloud.com/monotapes/midnight-echo">
-                <svg><use href="#i-link"/></svg>soundcloud.com/monotapes/midnight-echo
+              <button class="sc-chip sc-chip-url" type="button" data-sc-preset="https://soundcloud.com/forss/flickermood">
+                <svg><use href="#i-link"/></svg>Forss · Flickermood
               </button>
             </div>
           </div>
@@ -306,9 +326,6 @@
           <div class="sc-results-head">
             <span id="sc-results-meta">Найдено: 0</span>
             <button class="text-link" id="sc-back-discover" type="button">К обзору</button>
-          </div>
-          <div class="sc-preview-banner" id="sc-preview-banner" hidden>
-            <strong>Предпросмотр интерфейса:</strong> показаны демонстрационные карточки. Подключите Tauri-бэкенд или API-прокси в «Источник / API» для живого стриминга SoundCloud.
           </div>
           <ol class="sc-results-list" id="sc-results-list"></ol>
         </div>

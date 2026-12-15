@@ -53,6 +53,181 @@ def wait_for_track_title(page, title: str) -> None:
     )
 
 
+def check_remembered_directory(browser, errors) -> None:
+    """Sandbox and synthetic handles only: no device paths, uploads or native picker."""
+    page = browser.new_page(viewport={"width": 1200, "height": 800})
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(
+        "window.__folderWav = " + str(list(wav_seconds(1))) + ";\n" + r"""
+        (() => {
+          const put = IDBObjectStore.prototype.put;
+          const get = IDBObjectStore.prototype.get;
+          // Fake handles cannot be structured-cloned. Persist their identity in
+          // real IndexedDB, and reconstruct the fake on read, across reloads.
+          function directory(name = "Music", nested = false) {
+            return {
+              __fakeDirectory: name, name, kind: "directory",
+              queryPermission: async () => sessionStorage.permission || "granted",
+              requestPermission: async () => {
+                sessionStorage.requests = Number(sessionStorage.requests || 0) + 1;
+                return sessionStorage.permission = sessionStorage.answer || "granted";
+              },
+              async *values() {
+                if (sessionStorage.missing) throw new DOMException("Gone", "NotFoundError");
+                const title = sessionStorage.song || "Remembered";
+                if (!nested) { yield directory("Album", true); return; }
+                yield { kind: "file", name: `${title}.wav`, getFile: async () =>
+                  new File([new Uint8Array(window.__folderWav)], `${title}.wav`, { type: "audio/wav" }) };
+                yield { kind: "file", name: `${title}.lrc`, getFile: async () => {
+                  const file = new File(["[00:00.00]Restored lyric"], `${title}.lrc`);
+                  if (sessionStorage.delayLyrics) file.text = () => new Promise(resolve => {
+                    window.__resumeLyrics = () => resolve("[00:00.00]Restored lyric");
+                  });
+                  return file;
+                } };
+                yield { kind: "file", name: "ignored.bin", getFile: async () => {
+                  throw Error("Unsupported files must not be read");
+                } };
+              }
+            };
+          }
+          IDBObjectStore.prototype.put = function(value, key) {
+            return put.call(this, value?.__fakeDirectory ? { __fakeDirectory: value.name } : value, key);
+          };
+          IDBObjectStore.prototype.get = function(key) {
+            const request = get.call(this, key);
+            request.addEventListener("success", () => {
+              if (request.result?.__fakeDirectory) Object.defineProperty(request, "result",
+                { value: directory(request.result.__fakeDirectory) });
+            });
+            return request;
+          };
+          window.showDirectoryPicker = async (options) => {
+            if (options.mode !== "read") throw Error("Read-only access required");
+            if (sessionStorage.cancel) throw new DOMException("Cancel", "AbortError");
+            return directory();
+          };
+        })();
+        """
+    )
+    page.goto((ROOT / "dist" / "index.html").as_uri())
+    page.locator("#add-folder").click()
+    page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+    assert page.locator("#lyrics-track-title").inner_text() == "Remembered"
+    assert page.locator(".lyric-line").text_content() == "Restored lyric"
+    assert page.locator("#audio").evaluate("el => el.paused")
+    page.screenshot(path=ARTIFACTS / "slmr-folder-remembered.png", full_page=True)
+    # Reload re-enumerates the current folder, not cached files or queue state.
+    page.evaluate("sessionStorage.song = 'Changed'")
+    page.reload()
+    wait_for_track_title(page, "Changed")
+    assert page.locator(".track-item").count() == 1
+    assert page.locator(".lyric-line").text_content() == "Restored lyric"
+    assert page.locator("#audio").evaluate("el => el.paused")
+    page.evaluate("sessionStorage.cancel = 'yes'")
+    page.locator("#add-folder").click()
+    page.reload()
+    wait_for_track_title(page, "Changed")
+    assert page.locator("#audio").evaluate("el => el.paused")
+    print("PASS: remembered recursive folder, current WAV/LRC, cancelled picker and no autoplay")
+
+    page.evaluate("sessionStorage.permission = 'prompt'")
+    page.reload()
+    page.locator("#restore-folder").wait_for(state="visible")
+    assert page.locator(".track-item").count() == 0
+    assert page.evaluate("Number(sessionStorage.requests || 0)") == 0
+    page.evaluate("sessionStorage.answer = 'denied'")
+    page.locator("#restore-folder").click()
+    page.wait_for_function("sessionStorage.requests === '1'")
+    assert page.locator(".track-item").count() == 0
+    page.evaluate("sessionStorage.answer = 'granted'")
+    page.locator("#restore-folder").click()
+    wait_for_track_title(page, "Changed")
+    assert page.locator("#audio").evaluate("el => el.paused")
+    print("PASS: no startup permission prompt; denied permission and one-click restore")
+
+    page.evaluate("sessionStorage.missing = 'yes'")
+    page.reload()
+    page.locator("#restore-folder").wait_for(state="visible")
+    assert page.locator(".track-item").count() == 0
+    assert page.locator("#forget-folder").is_visible()
+    page.locator("#forget-folder").click()
+    page.locator("#remembered-folder").wait_for(state="hidden")
+    # The read transaction waits behind Forget's delete transaction.
+    assert page.evaluate("""async () => {
+      const db = await new Promise(resolve => {
+        const r = indexedDB.open('slmr-music-directory', 1);
+        r.onsuccess = () => resolve(r.result);
+      });
+      return new Promise(resolve => {
+        const tx = db.transaction('directory');
+        const r = tx.objectStore('directory').get('last');
+        tx.oncomplete = () => { db.close(); resolve(!r.result); };
+      });
+    }""")
+    page.reload()
+    assert page.locator(".track-item").count() == 0
+    assert page.locator("#remembered-folder").is_hidden()
+    page.evaluate("delete sessionStorage.missing; delete sessionStorage.cancel")
+    page.locator("#add-folder").click()
+    page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+    page.locator("#clear-queue").click()
+    page.reload()
+    assert page.locator(".track-item").count() == 0
+    assert page.locator("#remembered-folder").is_hidden()
+    print("PASS: missing folder, explicit Forget and clear queue prevent restoration")
+    page.evaluate("sessionStorage.delayLyrics = 'yes'")
+    page.locator("#add-folder").click()
+    page.wait_for_function("typeof window.__resumeLyrics === 'function'")
+    page.locator("#forget-folder").click()
+    page.evaluate("window.__resumeLyrics()")
+    page.evaluate("async () => { await Promise.resolve(); await Promise.resolve(); }")
+    assert page.locator(".track-item").count() == 0
+    assert page.locator("#remembered-folder").is_hidden()
+    print("PASS: Forget invalidates a pending LRC import")
+    page.close()
+
+    # A real Chromium directory in the browser sandbox exercises structured
+    # cloning of handles, without a native picker or access to user files.
+    stored = browser.new_page()
+    # OPFS needs a secure origin, not file://. Mirror the Windows app origin.
+    for asset in ("index.html", "data.js", "app.js", "app.css"):
+        stored.route(f"http://tauri.localhost/{asset}",
+                     lambda route, *, name=asset: route.fulfill(path=ROOT / "dist" / name))
+    stored.goto("http://tauri.localhost/index.html")
+    stored.evaluate("""async bytes => {
+        const root = await navigator.storage.getDirectory();
+        const dir = await root.getDirectoryHandle('Music', {create: true});
+        const file = await dir.getFileHandle('Persisted.wav', {create: true});
+        const writer = await file.createWritable();
+        await writer.write(new Uint8Array(bytes));
+        await writer.close();
+        const drop = new Event('drop', {bubbles: true});
+        Object.defineProperty(drop, 'dataTransfer', {value: {
+          types: ['Files'], items: [{webkitGetAsEntry: () => ({isDirectory: true}),
+            getAsFileSystemHandle: async () => dir}]
+        }});
+        document.dispatchEvent(drop);
+    }""", list(wav_seconds(1)))
+    wait_for_track_title(stored, "Persisted")
+    stored.reload()
+    wait_for_track_title(stored, "Persisted")
+    stored.locator("#folder-name").wait_for(state="visible")
+    assert stored.locator("#folder-name").inner_text() == "Music"
+    assert stored.locator("#audio").evaluate("audio => audio.paused")
+    stored.close()
+    print("PASS: real Chromium directory handle saved on drop and reopened from IndexedDB")
+
+    fallback = browser.new_page()
+    fallback.add_init_script("window.showDirectoryPicker = undefined")
+    fallback.goto((ROOT / "dist" / "index.html").as_uri())
+    with fallback.expect_file_chooser() as chooser:
+        fallback.locator("#add-folder").click()
+    assert chooser.value.element.get_attribute("id") == "folder-input"
+    fallback.close()
+    print("PASS: unsupported browsers retain the directory input")
+
+
 def main() -> None:
     errors: list[str] = []
     with sync_playwright() as playwright:
@@ -221,7 +396,9 @@ def main() -> None:
               window.__slmrWindowCalls.push([name, ...args]);
               return Promise.resolve();
             };
+            window.__listeners = {};
             window.__TAURI__ = {
+              event: { listen: async (name, handler) => { window.__listeners[name] = handler; } },
               core: { invoke: recordWindowCall("invoke") },
               dialog: { save: (options) => {
                 window.__slmrWindowCalls.push(["save", options.defaultPath]);
@@ -275,9 +452,19 @@ def main() -> None:
         assert invoke_call[2]["path"].endswith(f"{FIRST_SONG} ({FIRST_ARTIST}).lrc")
         assert invoke_call[2]["contents"] == lrc.decode("utf-8")
         chrome_page.screenshot(path=ARTIFACTS / "slmr-web-custom-chrome.png", full_page=True)
+        chrome_page.route("https://w.soundcloud.com/**", lambda route: route.fulfill(body="widget"))
+        chrome_page.evaluate("window.__listeners['soundcloud-return']({payload: '/search/sounds'})")
+        assert chrome_page.locator("#sc-embed iframe").count() == 0
+        chrome_page.evaluate("window.__listeners['soundcloud-return']({payload: '/forss/flickermood'})")
+        assert chrome_page.locator("#sc-embed iframe").is_visible()
+        assert chrome_page.locator("#sc-search-input").input_value() == "https://soundcloud.com/forss/flickermood"
+        chrome_page.evaluate("document.querySelector('#audio').play()")
+        chrome_page.locator("#sc-embed iframe").wait_for(state="detached")
+        print("PASS: native SoundCloud return, official player and local playback handoff")
         chrome_page.close()
         print("PASS: custom titlebar, rounded corners and native LRC save payload")
 
+        check_remembered_directory(browser, errors)
         browser.close()
 
     assert not errors, "JavaScript errors: " + "; ".join(errors)

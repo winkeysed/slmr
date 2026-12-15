@@ -182,7 +182,8 @@
         return segment;
       }
     });
-    if (!segments.length) return null;
+    if (!segments.length || segments.some((part) => !/^[a-z0-9_-]+$/i.test(part))) return null;
+    if (segments.length > (segments[1] === "sets" ? 3 : 2)) return null;
 
     if (host === "on.soundcloud.com") {
       return {
@@ -286,124 +287,18 @@
     return sorted;
   }
 
-  function buildSoundCloudPreviewResults(query, rawFilters = {}) {
-    const trimmed = String(query || "").trim();
-    if (!trimmed) return [];
-    const filters = normalizeSoundCloudFilters(rawFilters);
-    const parsedUrl = parseSoundCloudUrl(trimmed);
-    const baseTitle = parsedUrl ? parsedUrl.titleGuess : trimmed;
-    const baseArtist = parsedUrl
-      ? parsedUrl.artistGuess
-      : `${humanizeSlug(trimmed.split(/\s+/)[0] || "sound")} archive`;
-    const seed = hashSeed(trimmed.toLowerCase());
-    const safeHandle = trimmed.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, "").slice(0, 14) || "artist";
-    const safeSlug = encodeURIComponent(trimmed.toLowerCase().replace(/\s+/g, "-"));
-
-    const templates = parsedUrl
-      ? [
-          {
-            id: `sc-preview-url-${seed}`,
-            kind: parsedUrl.kind === "shortlink" ? "track" : parsedUrl.kind,
-            title: parsedUrl.titleGuess,
-            artist: parsedUrl.artistGuess,
-            handle: parsedUrl.artistSlug ? `@${parsedUrl.artistSlug}` : "@soundcloud",
-            duration: parsedUrl.kind === "playlist" ? 1640 : (parsedUrl.kind === "artist" ? Number.NaN : 214),
-            plays: 42_800 + (seed % 90_000),
-            year: 2026,
-            tag: parsedUrl.kind === "playlist"
-              ? "Плейлист · URL"
-              : (parsedUrl.kind === "artist" ? "Профиль · URL" : "Прямая ссылка"),
-            permalinkUrl: parsedUrl.normalizedUrl,
-            waveform: buildWaveformBars(`${trimmed}:0`),
-            streamUrl: null,
-            preview: true,
-          },
-        ]
-      : [
-          {
-            id: `sc-preview-1-${seed}`,
-            kind: "track",
-            title: `${baseTitle} (Original Mix)`,
-            artist: baseArtist,
-            handle: `@${safeHandle}`,
-            duration: 152 + (seed % 24),
-            plays: 184_000 + (seed % 320_000),
-            year: 2025,
-            tag: "Electronic",
-            permalinkUrl: `https://soundcloud.com/preview/${safeSlug}`,
-            waveform: buildWaveformBars(`${trimmed}:1`),
-            streamUrl: null,
-            preview: true,
-          },
-          {
-            id: `sc-preview-2-${seed}`,
-            kind: "track",
-            title: `${baseTitle} — Late Night Tape`,
-            artist: `${baseArtist} · mono`,
-            handle: "@monotapes",
-            duration: 248 + (seed % 140),
-            plays: 58_400 + (seed % 110_000),
-            year: 2026,
-            tag: "Lo-Fi",
-            permalinkUrl: `https://soundcloud.com/monotapes/${safeSlug}`,
-            waveform: buildWaveformBars(`${trimmed}:2`),
-            streamUrl: null,
-            preview: true,
-          },
-          {
-            id: `sc-preview-3-${seed}`,
-            kind: "track",
-            title: `${baseTitle} (Extended Live Session)`,
-            artist: "Studio Room 04",
-            handle: "@studioroom04",
-            duration: 695 + (seed % 260),
-            plays: 19_200 + (seed % 45_000),
-            year: 2024,
-            tag: "Live Set",
-            permalinkUrl: `https://soundcloud.com/studioroom04/${safeSlug}-live`,
-            waveform: buildWaveformBars(`${trimmed}:3`),
-            streamUrl: null,
-            preview: true,
-          },
-          {
-            id: `sc-preview-4-${seed}`,
-            kind: "playlist",
-            title: `${baseTitle} · Selection`,
-            artist: "Curated Monochrome",
-            handle: "@curatedmono",
-            duration: 1980 + (seed % 900),
-            plays: 94_500 + (seed % 80_000),
-            year: 2026,
-            tag: "12 треков",
-            permalinkUrl: `https://soundcloud.com/curatedmono/sets/${safeSlug}`,
-            waveform: buildWaveformBars(`${trimmed}:4`),
-            streamUrl: null,
-            preview: true,
-          },
-          {
-            id: `sc-preview-5-${seed}`,
-            kind: "artist",
-            title: baseArtist,
-            artist: `Профиль исполнителя · ${baseTitle}`,
-            handle: `@${safeHandle}`,
-            duration: Number.NaN,
-            plays: 312_000 + (seed % 200_000),
-            year: 2026,
-            tag: "Исполнитель",
-            permalinkUrl: `https://soundcloud.com/${safeSlug}`,
-            waveform: buildWaveformBars(`${trimmed}:5`),
-            streamUrl: null,
-            preview: true,
-          },
-        ];
-
-    return filterSoundCloudResults(templates, filters);
+  function soundCloudSearchUrl(query, kind) {
+    const routes = { tracks: "/sounds", playlists: "/sets", artists: "/people" };
+    const filter = normalizeSoundCloudFilters({ kind }).kind;
+    const url = new URL(`https://soundcloud.com/search${routes[filter] || ""}`);
+    url.searchParams.set("q", query.trim());
+    return url.href;
   }
 
   return {
     activeLyricIndex,
     baseName,
-    buildSoundCloudPreviewResults,
+    soundCloudSearchUrl,
     buildWaveformBars,
     extension,
     filterSoundCloudResults,
