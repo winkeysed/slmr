@@ -1,0 +1,14 @@
+[package]
+name = "slmm-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Аудиодвижок SLMM"
+
+[dependencies]
+slmm-core = { path = "../slmm-core" }
+thiserror.workspace = true
+# Только вывод и нужные декодеры: MP3 и WAV с диска, AAC/MP4 из HLS.
+# Без записи с микрофона и генераторов шума.
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "wav", "mp4"] }

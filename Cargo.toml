@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/slmm-core",
+    "crates/slmm-net",
+    "crates/slmm-sources",
+    "crates/slmm-audio",
+    "crates/slmm-ui",
+    "crates/slmm-app",
+    "crates/slmm-webview",
+]
+
+default-members = ['crates/slmm-webview']
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+version = "1.0.0"
+
+[workspace.dependencies]
+# Общие версии: крейты не должны расходиться.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-width = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

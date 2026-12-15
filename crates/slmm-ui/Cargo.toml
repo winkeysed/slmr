@@ -1,0 +1,27 @@
+[package]
+name = "slmm-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Терминальный интерфейс SLMM"
+
+[dependencies]
+slmm-core = { path = "../slmm-core" }
+# Только ради `impl PlayerControl for slmm_audio::Player`. Экраны и их тесты
+# работают через трейт и без `rodio`; `slmm-app` включит фичу на шаге 9.
+slmm-audio = { path = "../slmm-audio", optional = true }
+
+[features]
+audio = ["dep:slmm-audio"]
+
+[target.'cfg(not(windows))'.dependencies]
+# Режимы и размер терминала вне Windows. На Windows не нужен: там свой Win32-вывод.
+crossterm = "0.29"
+
+[target.'cfg(windows)'.dependencies]
+# Вариант A (`reRust.md` §4.4): свой буфер и `WriteConsoleOutputW`.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[dev-dependencies]
+insta = "1"

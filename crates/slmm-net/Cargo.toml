@@ -1,0 +1,23 @@
+[package]
+name = "slmm-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "URL, политика HTTP и транспорт для SLMM"
+
+[dependencies]
+slmm-core = { path = "../slmm-core" }
+thiserror.workspace = true
+
+# Единственная зависимость с настоящей сетью: политика (`http`) и тесты работают
+# без неё. `rustls` вместо `native-tls`: один TLS на всех платформах, без OpenSSL
+# в системе; `socks` — чтобы SOCKS5 работал так же, как HTTP-прокси.
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "socks",
+    "gzip",
+] }
+# Свой однопоточный рантайм: транспорт блокирующий снаружи, но внутри читает
+# тело с таймаутом на каждое чтение, как WinHTTP.
+tokio = { version = "1", features = ["rt", "time"] }

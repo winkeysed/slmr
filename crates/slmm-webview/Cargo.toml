@@ -1,0 +1,18 @@
+[package]
+name = "slmm-webview"
+description = "Native WebView shell for the slmr web player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "slmr-web"
+path = "src/main.rs"
+
+[dependencies]
+tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+tauri-plugin-dialog = { version = "2" }
+
+[build-dependencies]
+tauri-build = { version = "2" }

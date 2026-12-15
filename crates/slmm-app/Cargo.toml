@@ -1,0 +1,19 @@
+[package]
+name = "slmm-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Точка входа SLMM"
+
+[[bin]]
+name = "slmr"
+path = "src/main.rs"
+
+[dependencies]
+slmm-core = { path = "../slmm-core" }
+slmm-net = { path = "../slmm-net" }
+slmm-sources = { path = "../slmm-sources" }
+slmm-audio = { path = "../slmm-audio" }
+# `audio` — `impl PlayerControl for slmm_audio::Player`: экран управляет настоящим плеером.
+slmm-ui = { path = "../slmm-ui", features = ["audio"] }

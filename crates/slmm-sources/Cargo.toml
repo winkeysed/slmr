@@ -1,0 +1,14 @@
+[package]
+name = "slmm-sources"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Источники треков и текстов для SLMM"
+
+[dependencies]
+slmm-core = { path = "../slmm-core" }
+slmm-net = { path = "../slmm-net" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

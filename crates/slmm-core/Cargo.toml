@@ -1,0 +1,12 @@
+[package]
+name = "slmm-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Платформонезависимое ядро SLMM: текст, LRC, настройки, очередь"
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-width.workspace = true
