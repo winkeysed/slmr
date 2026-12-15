@@ -811,7 +811,12 @@
       return;
     }
     if (ensureAudioEngine() && audioEngine.ctx && audioEngine.ctx.state === "suspended") {
-      try { await audioEngine.ctx.resume(); } catch {}
+      try {
+        await audioEngine.ctx.resume();
+      } catch (error) {
+        notify(`Не удалось возобновить аудио: ${error.message}`, true);
+        return;
+      }
     }
     try {
       await audio.play();

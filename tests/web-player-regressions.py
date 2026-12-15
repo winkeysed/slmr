@@ -181,6 +181,12 @@ class PlayerRegressions(unittest.TestCase):
                 get state() { return 'suspended'; }
                 resume() { return Promise.reject(new Error('resume denied')); }
             };
+            window.__audioPlayCalls = 0;
+            const nativePlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function () {
+                window.__audioPlayCalls += 1;
+                return nativePlay.call(this);
+            };
         """)
         self.page.locator("#file-input").set_input_files({
             "name": "resume.wav",
@@ -189,9 +195,14 @@ class PlayerRegressions(unittest.TestCase):
         })
         self.page.wait_for_selector(".track-item")
         self.page.locator("#play").click()
-        self.page.wait_for_timeout(150)
+        self.page.wait_for_function(
+            "document.querySelector('#toast').textContent.includes('resume denied')"
+        )
+        self.assertEqual(self.page.evaluate("window.__audioPlayCalls"), 0)
         self.assertTrue(self.page.locator("#audio").evaluate("audio => audio.paused"))
         self.assertIn("resume denied", self.page.locator("#toast").inner_text())
+        self.assertEqual(self.page.locator("#play-icon").get_attribute("href"), "#i-play")
+        self.assertEqual(self.errors, [])
 
     def test_source_reset_invalidates_pending_soundcloud_search(self) -> None:
         self.open_player(SOUNDCLOUD_FETCH_MOCK)
