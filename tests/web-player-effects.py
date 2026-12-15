@@ -157,7 +157,7 @@ def main() -> None:
             }).filter((item) => item.width && (item.right > window.innerWidth + 1 || item.left < -1)).slice(0, 12)"""
         )
         details = page.evaluate(
-            """() => ['.sc-title-block', '.sc-config-panel', '.sc-config-top', '.sc-readiness', '.sc-endpoint-row', '#sc-endpoint-input', '.sc-toolbar', '.sc-toolbar-right'].map((selector) => {
+            """() => ['.sc-title-block', '.sc-config-panel', '.sc-config-top', '.sc-endpoint-row', '#sc-endpoint-input', '.sc-toolbar', '.sc-toolbar-right'].map((selector) => {
               const el = document.querySelector(selector); const rect = el.getBoundingClientRect();
               return {selector, left: rect.left, right: rect.right, width: rect.width, text: el.innerText.slice(0, 100)};
             })"""

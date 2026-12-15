@@ -36,7 +36,6 @@
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/></symbol>
     <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 12h2l2-5 3 10 3-12 3 9 2-2h3"/></symbol>
     <symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 18v-5M9 18V8M13 18v-8M17 18V6M21 18v-4"/></symbol>
-    <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5" stroke-dasharray="6 4"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l2.83-2.83a4 4 0 0 0-5.66-5.66L11.2 7.1M14 10a4 4 0 0 0-5.66 0l-2.83 2.83a4 4 0 0 0 5.66 5.66l1.62-1.6"/></symbol>
     <symbol id="i-list-plus" viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M17 14v6M14 17h6"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
@@ -61,7 +60,7 @@
         <path class="brand-glyph" d="M31 14H20C14 14 10 18 10 23C10 28 14 31 20 31H23C29 31 33 34 33 39C33 44 29 47 23 47H10"/>
         <rect class="brand-cursor" x="38" y="41" width="13" height="5"/>
       </svg>
-      <span>slmr</span><span class="brand-tag">web</span>
+      <span>slmr</span>
     </div>
 
     <div class="stage-switcher" role="tablist" aria-label="Вкладки интерфейса">
@@ -69,7 +68,7 @@
         <svg><use href="#i-lyrics"/></svg><span>Плеер</span>
       </button>
       <button class="stage-tab" id="tab-soundcloud" type="button" role="tab" aria-selected="false" data-stage-tab="soundcloud">
-        <svg><use href="#i-cloud"/></svg><span>SoundCloud</span><span class="stage-badge">beta</span>
+        <svg><use href="#i-cloud"/></svg><span>SoundCloud</span>
       </button>
     </div>
 
@@ -94,7 +93,6 @@
     <aside class="library" id="library-panel" aria-label="Очередь треков">
       <div class="library-head">
         <div class="library-head-copy">
-          <p class="kicker">Библиотека</p>
           <h1>Очередь <span class="track-count" id="track-count">0 треков</span></h1>
           <p class="queue-meta" id="queue-duration" hidden></p>
         </div>
@@ -113,19 +111,13 @@
       </label>
 
       <div class="library-empty" id="library-empty">
-        <div class="empty-frame">
-          <div class="empty-icon"><svg><use href="#i-music"/></svg></div>
-          <h2>Музыка остаётся у вас</h2>
-          <p>Выберите файлы или перетащите их сюда. Ничего не загружается на сервер.</p>
-          <div class="empty-actions">
-            <button class="button button-primary" id="empty-add" type="button">Выбрать файлы</button>
-            <button class="button button-quiet" id="empty-soundcloud" type="button">
-              <svg><use href="#i-cloud"/></svg><span>SoundCloud</span>
-            </button>
-          </div>
-          <div class="format-tags" aria-label="Поддерживаемые форматы">
-            <span>MP3</span><span>FLAC</span><span>WAV</span><span>M4A</span><span>OGG</span><span>LRC</span>
-          </div>
+        <h2>Очередь пуста</h2>
+        <p>Перетащите файлы сюда или выберите их. Всё остаётся на вашем компьютере.</p>
+        <div class="empty-actions">
+          <button class="button button-primary" id="empty-add" type="button">Выбрать файлы</button>
+          <button class="button button-quiet" id="empty-soundcloud" type="button">
+            <svg><use href="#i-cloud"/></svg><span>SoundCloud</span>
+          </button>
         </div>
       </div>
       <ol class="track-list" id="track-list"></ol>
@@ -138,19 +130,13 @@
     </aside>
 
     <section class="lyrics-panel" id="lyrics-panel" aria-label="Текст текущего трека">
-      <div class="stage-halo" id="stage-halo" aria-hidden="true"></div>
-
       <button class="cinema-exit" id="fullscreen-exit" type="button" title="Выйти из полноэкранного режима" aria-label="Выйти из полноэкранного режима" hidden>
         <svg><use href="#i-fullscreen-exit"/></svg><span>Выйти</span>
       </button>
 
       <header class="now-header">
         <div class="now-identity">
-          <div class="now-emblem" id="now-emblem" aria-hidden="true">
-            <svg class="emblem-disc"><use href="#i-disc"/></svg>
-          </div>
           <div class="now-copy">
-            <p class="kicker">Сейчас играет</p>
             <h2 id="lyrics-track-title">Ничего не играет</h2>
             <p class="now-artist" id="lyrics-track-artist">Добавьте музыку, чтобы начать</p>
             <div class="now-meta" id="now-meta" hidden>
@@ -212,7 +198,6 @@
     <section class="soundcloud-panel" id="soundcloud-panel" aria-label="Поиск в SoundCloud">
       <header class="sc-header">
         <div class="sc-title-block">
-          <p class="kicker">Онлайн-источник · в разработке</p>
           <div class="sc-heading-row">
             <h2>SoundCloud</h2>
             <span class="sc-status-pill" id="sc-status-pill">Режим макета</span>
@@ -228,12 +213,6 @@
           <div>
             <strong>Провайдер SoundCloud: <span id="sc-mode-label">Локальный макет (без API)</span></strong>
             <p>Интерфейс готов к подключению Tauri-команды <code>soundcloud_search</code> или собственного HTTP-прокси. Без бэкенда показываются демонстрационные карточки.</p>
-          </div>
-          <div class="sc-readiness">
-            <span class="ready-chip done">Поиск и фильтры</span>
-            <span class="ready-chip done">Разбор URL</span>
-            <span class="ready-chip done">Адаптер SlmrSoundCloud</span>
-            <span class="ready-chip">HLS-поток (бэкенд)</span>
           </div>
         </div>
         <div class="sc-endpoint-row">
@@ -308,23 +287,6 @@
             </div>
           </div>
 
-          <div class="sc-roadmap">
-            <article class="sc-feature-card">
-              <span class="sc-step">01</span>
-              <h3>Поиск и прямые ссылки</h3>
-              <p>Поддержка поиска по названию, фильтрации по длительности и разбора ссылок на треки, сеты и профили SoundCloud.</p>
-            </article>
-            <article class="sc-feature-card">
-              <span class="sc-step">02</span>
-              <h3>Единая очередь и HLS</h3>
-              <p>Адаптер <code>SlmrSoundCloud</code> готов принимать реальные потоки от Tauri-бэкенда и добавлять их прямо в очередь.</p>
-            </article>
-            <article class="sc-feature-card">
-              <span class="sc-step">03</span>
-              <h3>Эффекты и синхронные тексты</h3>
-              <p>Онлайн-треки автоматически получат визуализатор, FX-панель, speed up / slow down и поиск текстов в LRCLIB.</p>
-            </article>
-          </div>
         </div>
 
         <div class="sc-loading" id="sc-loading" hidden aria-label="Загрузка результатов">
@@ -364,7 +326,6 @@
     <div class="fx-popover" id="fx-popover" role="dialog" aria-label="Аудио-эффекты" hidden>
       <div class="fx-head">
         <div>
-          <p class="kicker">Web Audio · Монохромный тракт</p>
           <h3>Аудио-эффекты</h3>
         </div>
         <div class="fx-head-actions">
