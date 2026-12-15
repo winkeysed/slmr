@@ -2141,6 +2141,19 @@
     }
   }
 
+  function bindLaunchMotion() {
+    // Clear the startup styles before tabs or fullscreen can show a panel again.
+    const events = ["keydown", "click", "dragenter", "change"];
+    function finish() {
+      document.body.classList.remove("launching");
+      for (const type of events) document.removeEventListener(type, finish, true);
+    }
+    const launch = document.getAnimations().filter((animation) => animation.animationName?.startsWith("launch-"));
+    if (!launch.length) return finish();
+    for (const type of events) document.addEventListener(type, finish, true);
+    Promise.allSettled(launch.map((animation) => animation.finished)).then(finish);
+  }
+
   const savedVolume = Number(preferences.volume);
   audio.volume = Number.isFinite(savedVolume) ? Math.max(0, Math.min(1, savedVolume)) : 0.8;
   applyPlaybackRate();
@@ -2153,4 +2166,5 @@
   setStage("lyrics");
   setVisualizerMode(state.visualizerMode);
   renderCurrent();
+  bindLaunchMotion();
 })();

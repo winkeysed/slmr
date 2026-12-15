@@ -9,7 +9,7 @@
   <link rel="icon" href="assets/slmr.svg" type="image/svg+xml">
   <link rel="stylesheet" href="app.css">
 </head>
-<body data-mobile-view="queue" data-stage="lyrics">
+<body class="launching" data-mobile-view="queue" data-stage="lyrics">
   <svg class="sprite" aria-hidden="true">
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5h6l2-2h9v13h-17z"/></symbol>
@@ -56,9 +56,9 @@
   <header class="topbar" id="topbar">
     <div class="brand" aria-label="slmr web">
       <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
-        <rect class="brand-tile" x="2" y="2" width="60" height="60" rx="12"/>
-        <path class="brand-glyph" d="M31 14H20C14 14 10 18 10 23C10 28 14 31 20 31H23C29 31 33 34 33 39C33 44 29 47 23 47H10"/>
-        <rect class="brand-cursor" x="38" y="41" width="13" height="5"/>
+        <rect id="brand-tile" class="brand-tile" x="2" y="2" width="60" height="60" rx="12"/>
+        <path id="brand-glyph" class="brand-glyph" pathLength="1" d="M31 14H20C14 14 10 18 10 23C10 28 14 31 20 31H23C29 31 33 34 33 39C33 44 29 47 23 47H10"/>
+        <rect id="brand-cursor" class="brand-cursor" x="38" y="41" width="13" height="5"/>
       </svg>
       <span>slmr</span>
     </div>
@@ -88,6 +88,12 @@
       </div>
     </div>
   </header>
+
+  <svg class="launch-mark" viewBox="0 0 64 64" aria-hidden="true">
+    <use href="#brand-tile"/>
+    <use class="launch-glyph" href="#brand-glyph"/>
+    <use class="launch-cursor" href="#brand-cursor"/>
+  </svg>
 
   <main class="workspace">
     <aside class="library" id="library-panel" aria-label="Очередь треков">

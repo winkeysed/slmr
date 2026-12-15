@@ -116,6 +116,52 @@ class PlayerRegressions(unittest.TestCase):
             {"index": index, "seconds": seconds},
         )
 
+    def test_launch_animates_visible_panels_only_once(self) -> None:
+        self.page.add_init_script("""
+            window.launchTargets = [];
+            document.addEventListener('animationstart', event => {
+                if (['launch-mark', 'launch-panel'].includes(event.animationName)) {
+                    window.launchTargets.push(event.target.classList[0]);
+                }
+            });
+        """)
+        for width, stage in [(1200, "lyrics-panel"), (390, "mobile-view")]:
+            with self.subTest(width=width):
+                self.page.set_viewport_size({"width": width, "height": 800})
+                self.open_player()
+                self.page.wait_for_function("!document.body.classList.contains('launching')", timeout=3000)
+                targets = self.page.evaluate("window.launchTargets")
+                self.assertEqual(targets[0], "launch-mark")
+                self.assertCountEqual(targets[1:], ["topbar", "library", stage, "playerbar"])
+                self.assertTrue(self.page.locator(".launch-mark").is_hidden())
+                if width == 1200:
+                    self.page.locator("#tab-soundcloud").click()
+                    self.page.locator("#tab-lyrics").click()
+                else:
+                    self.page.locator("[data-view=lyrics]").click()
+                self.assertTrue(self.page.locator("#lyrics-panel").is_visible())
+                self.assertEqual(self.page.locator("#lyrics-panel").evaluate("el => getComputedStyle(el).animationName"), "none")
+
+    def test_launch_can_be_skipped_with_a_shortcut(self) -> None:
+        self.open_player("""
+            document.addEventListener('DOMContentLoaded', () => {
+                for (const animation of document.getAnimations()) animation.pause();
+            });
+        """)
+        self.assertTrue(self.page.locator(".launch-mark").is_visible())
+        self.page.keyboard.press("/")
+        self.assertTrue(self.page.locator(".launch-mark").is_hidden())
+        self.assertTrue(self.page.locator("#search-input").evaluate("el => document.activeElement === el"))
+
+    def test_launch_respects_reduced_motion(self) -> None:
+        self.page.emulate_media(reduced_motion="reduce")
+        self.open_player()
+        self.assertTrue(self.page.locator(".launch-mark").is_hidden())
+        self.assertTrue(self.page.locator("#library-panel").is_visible())
+        self.assertEqual(self.page.evaluate("document.getAnimations().length"), 0)
+        self.page.emulate_media(reduced_motion="no-preference")
+        self.assertTrue(self.page.locator(".launch-mark").is_hidden())
+
     def test_removed_track_metadata_does_not_reenter_total(self) -> None:
         self.open_player(METADATA_PROBE_MOCK)
         self.import_placeholder_tracks()

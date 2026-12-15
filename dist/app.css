@@ -991,6 +991,47 @@ body.is-playing .mini-eq { display: inline-flex; }
 .toast { position: fixed; left: 50%; bottom: 116px; z-index: 110; max-width: min(520px, calc(100% - 32px)); padding: 11px 16px; transform: translateX(-50%); border: 1px solid var(--border); border-radius: 8px; background: var(--panel-hover); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); color: var(--text); font-size: 12px; line-height: 1.45; text-align: center; }
 .toast.error { border-color: #666666; color: #f0f0f0; }
 
+/* Launch: draw the existing mark, then bring in the edges of the player. */
+.launch-mark { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .launching .launch-mark {
+    display: block;
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    z-index: 30;
+    width: clamp(72px, 12vmin, 104px);
+    height: auto;
+    pointer-events: none;
+    color: var(--accent);
+    opacity: 0;
+    animation: launch-mark .54s ease-out;
+  }
+  .launch-glyph { stroke-dasharray: 1; animation: launch-draw .26s .03s ease-in-out backwards; }
+  .launch-cursor { animation: launch-cursor .14s .225s ease-out backwards; }
+
+  .launching .topbar { --enter-from: translateY(-100%); --delay: .39s; }
+  .launching .library { --enter-from: translateX(-24%); --delay: .43s; }
+  .launching .lyrics-panel { --enter-from: translateX(10%); --delay: .47s; }
+  .launching .mobile-view { --enter-from: translateY(100%); --delay: .47s; }
+  .launching .playerbar { --enter-from: translateY(100%); --delay: .51s; }
+  .launching :is(.topbar, .library, .lyrics-panel, .mobile-view, .playerbar) {
+    animation: launch-panel .42s var(--delay) cubic-bezier(.2, .85, .25, 1) backwards;
+  }
+}
+@keyframes launch-mark {
+  0% { opacity: 0; transform: translateY(10px) scale(.72); }
+  35% { opacity: 1; transform: scale(1.04); }
+  68% { opacity: 1; transform: scale(1); animation-timing-function: ease-in; }
+  100% { opacity: 0; transform: scale(.68); }
+}
+@keyframes launch-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes launch-cursor { from { opacity: 0; transform: translateX(-7px); } }
+@keyframes launch-panel {
+  from { visibility: hidden; opacity: 0; transform: var(--enter-from); }
+  to { visibility: visible; opacity: 1; transform: none; }
+}
+
 /* Animations */
 .lyric-line.active { animation: lyric-enter .18s ease-out; }
 .drop-overlay { animation: fade-enter .15s ease-out; }
@@ -1055,6 +1096,7 @@ body.is-playing .track-item.active .track-number { animation: playing-pulse 1s e
   body[data-mobile-view="soundcloud"] .lyrics-panel { display: none; }
   body[data-mobile-view="soundcloud"] .soundcloud-panel { display: grid; }
   .library { padding-top: 16px; }
+  .launching .library { --delay: .54s; }
   .mobile-view {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
