@@ -77,6 +77,7 @@ fn open(main: &WebviewWindow, url: Url) -> tauri::Result<()> {
     // never the page's JS, query parameters or account state.
     let menu = MenuBuilder::new(main)
         .text("return-to-slmr", "Вернуться в slmr")
+        .text("save-in-slmr", "Сохранить в slmr")
         .build()?;
     WebviewWindowBuilder::new(main, LABEL, WebviewUrl::External(url))
         .title("SoundCloud · slmr")
@@ -86,7 +87,8 @@ fn open(main: &WebviewWindow, url: Url) -> tauri::Result<()> {
         .prevent_overflow()
         .menu(menu)
         .on_menu_event(|window, event| {
-            if event.id().as_ref() != "return-to-slmr" {
+            let save = event.id().as_ref() == "save-in-slmr";
+            if !save && event.id().as_ref() != "return-to-slmr" {
                 return;
             }
             let (Some(view), Some(main)) = (
@@ -100,6 +102,12 @@ fn open(main: &WebviewWindow, url: Url) -> tauri::Result<()> {
                 .ok()
                 .filter(|url| official(url) && url.host_str() == Some("soundcloud.com"))
                 .map(|url| url.path().to_owned());
+            if save {
+                let _ = main.emit_to("main", "soundcloud-save", path);
+                let _ = main.unminimize();
+                let _ = main.set_focus();
+                return;
+            }
             let _ = view.close();
             let _ = main.unminimize();
             let _ = main.set_focus();

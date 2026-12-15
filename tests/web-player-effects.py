@@ -23,6 +23,104 @@ def wav_bytes(seconds: int = 4) -> bytes:
     return buffer.getvalue()
 
 
+def check_saved(browser, errors):
+    import json
+    from urllib.parse import parse_qs, urlsplit
+
+    page = browser.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+    page.set_default_navigation_timeout(5000)
+    key = "slmr.soundcloud.saved.v1"
+    track = "https://soundcloud.com/forss/flickermood"
+    playlist = "https://soundcloud.com/forss/sets/soulhack"
+    requests = []
+    page.route("https://soundcloud.com/oembed**", lambda route: route.fulfill(status=404))
+    page.route("https://w.soundcloud.com/**", lambda route: (
+        requests.append(route.request.url),
+        route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Offline widget</title>")))
+    page.add_init_script("window.__savedOpens=0; window.open=()=>{window.__savedOpens++; return null;}")
+
+    def saved():
+        return page.evaluate("(k) => JSON.parse(localStorage.getItem(k) || '[]')", key)
+
+    def submit(url):
+        page.locator("#sc-search-input").fill(url)
+        page.locator("#sc-search-submit").click()
+        page.wait_for_function("() => document.querySelector('#sc-save')?.getAttribute('aria-pressed') === 'false'")
+
+    def save(expected):
+        page.locator("#sc-save").click()
+        page.wait_for_function("() => document.querySelector('#sc-save')?.getAttribute('aria-pressed') === 'true'")
+        assert sorted(saved()) == sorted(expected), f"saved URLs: {saved()!r}"
+
+    def reload_idle():
+        requests.clear()
+        page.reload(wait_until="domcontentloaded")
+        page.locator("#tab-soundcloud").click()
+        page.wait_for_function("!document.body.classList.contains('launching')")
+        assert not requests, f"widget loaded before user play: {requests!r}"
+        assert page.locator("#sc-embed iframe").count() == 0
+
+    try:
+        page.goto((ROOT / "dist/index.html").as_uri(), wait_until="domcontentloaded")
+        page.locator("#tab-soundcloud").click()
+        submit(track + "?si=tracking&utm_source=test")
+        save([track])
+        page.locator("#sc-save").click()
+        page.wait_for_function("() => document.querySelector('#sc-save')?.getAttribute('aria-pressed') === 'false'")
+        assert saved() == [], "save toggle did not unsave"
+        save([track])
+        page.locator("#sc-close-player").click()
+        page.locator("#sc-search-input").fill("https://m.soundcloud.com/forss/flickermood?si=mobile")
+        page.locator("#sc-search-submit").click()
+        page.wait_for_function("() => document.querySelector('#sc-save')?.getAttribute('aria-pressed') === 'true'")
+        assert saved() == [track], "mobile variant duplicated the saved track"
+        assert page.locator("#sc-saved-list .sc-saved-play").count() == 1
+        submit(playlist + "?si=tracking")
+        save([track, playlist])
+        page.locator("#sc-close-player").click()
+        reload_idle()
+        assert sorted(saved()) == sorted([track, playlist])
+        page.locator("#sc-saved-list .sc-saved-play").first.click()
+        page.wait_for_function("() => (document.querySelector('#sc-embed iframe')?.src || '').includes('auto_play=true')")
+        params = parse_qs(urlsplit(page.locator("#sc-embed iframe").get_attribute("src")).query)
+        played = params.get("url", [None])[0]
+        assert played in (track, playlist) and params.get("auto_play") == ["true"]
+        assert page.evaluate("window.__savedOpens") == 0, "saved play called window.open"
+        page.frame_locator("#sc-embed iframe").locator("body").wait_for(state="attached")
+        assert requests, "saved play did not load the mocked widget"
+        page.locator("#sc-next").click()
+        assert page.locator("#sc-search-input").input_value() == playlist
+        page.locator("#sc-prev").click()
+        assert page.locator("#sc-search-input").input_value() == track
+        page.locator("#search-input").fill("flicker")
+        assert page.locator(".sc-saved-play").count() == 1
+        page.locator("#search-input").fill("")
+        page.locator("#sc-close-player").click()
+        page.locator("#sc-saved-list .sc-saved-remove").first.click()
+        reload_idle()
+        assert saved() == [url for url in (track, playlist) if url != played]
+        assert page.locator("#sc-saved-list .sc-saved-play").count() == 1
+        tampered = [playlist, None, 42, {}, "javascript:alert(1)", "https://soundcloud.com.evil.test/a/b"]
+        page.evaluate("([k,v]) => localStorage.setItem(k,v)", [key, json.dumps(tampered)])
+        reload_idle()
+        assert page.locator("#sc-saved-list .sc-saved-play").count() == 1, "unsafe stored entries rendered"
+        page.route("https://soundcloud.com/oembed**", lambda route: route.fulfill(
+            json={"title": "Ночь by Artist", "author_name": "Artist"},
+            headers={"Access-Control-Allow-Origin": "*"}))
+        submit(track)
+        page.wait_for_function("document.querySelector('#sc-stream-title').textContent === 'Ночь'")
+        page.locator("#sc-save").click()
+        reload_idle()
+        page.locator("#search-input").fill("ночь")
+        assert page.locator(".sc-saved-play").count() == 1
+        assert "Ночь" in page.locator(".sc-saved-play").inner_text()
+        print("PASS: saved streams, metadata, filtering, one-click replay, next/previous and removal")
+    finally:
+        page.close()
+
+
 def main() -> None:
     errors: list[str] = []
     with sync_playwright() as playwright:
@@ -86,6 +184,7 @@ def main() -> None:
         assert not page.locator("#lyrics-panel").is_visible()
         assert page.locator("#library-panel").is_visible()
         # Exercise the real widget URL without depending on the network in CI.
+        page.route("https://soundcloud.com/oembed**", lambda route: route.fulfill(status=404))
         page.route("https://w.soundcloud.com/**", lambda route: route.fulfill(body="widget"))
         page.evaluate("window.open = (...args) => { window.opened = args; }")
         page.locator("[data-sc-kind='tracks']").click()
@@ -182,6 +281,7 @@ def main() -> None:
         )
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (offenders, details)
         page.screenshot(path=ARTIFACTS / "slmr-web-soundcloud-mobile.png", full_page=True)
+        check_saved(browser, errors)
         browser.close()
 
     assert not errors, "JavaScript errors: " + "; ".join(errors)
