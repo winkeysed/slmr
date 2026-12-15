@@ -19,7 +19,7 @@
 - Переход к строке по клику, сдвиг таймингов и центрирование активной строки.
 - `Speed up` — `1.25×`, `Slow down` — `0.8×`; тон меняется вместе со скоростью.
 - FX-панель Web Audio, монохромный визуализатор и полноэкранный режим.
-- SoundCloud без настройки: поиск на сайте и прослушивание по ссылке. Для скачивания оригинала нужен вход в SoundCloud и разрешение автора.
+- SoundCloud без настройки: поиск на сайте, стриминг по ссылке и повторный запуск в один клик из «Сохранённых». Для скачивания оригинала нужен вход в SoundCloud и разрешение автора.
 
 [Запуск в браузере, управление и горячие клавиши](dist/README.md).
 
@@ -29,10 +29,12 @@
 
 ```powershell
 cargo build --release -p slmm-webview --locked
-copy WebView2Loader.dll target\release\
+copy dist\WebView2Loader.dll target\release\
 ```
 
 Программа будет в `target/release/slmr-web.exe`.
+
+Для компактной версии выполните `cargo build --profile compact -p slmm-webview --locked` и скопируйте `dist/WebView2Loader.dll` в `target/compact/` рядом с `slmr-web.exe`. Этот профиль оптимизирует размер и завершает процесс при Rust-панике вместо раскрутки стека. Обычный `release` не меняется.
 
 ## Проверка
 

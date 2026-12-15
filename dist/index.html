@@ -122,6 +122,13 @@
         <kbd>/</kbd>
       </label>
 
+      <section id="sc-saved" aria-label="Сохранённые в slmr" hidden>
+        <div class="sc-section-head">
+          <h3><svg><use href="#i-cloud"/></svg>Сохранённые <span id="sc-saved-count"></span></h3>
+          <span class="sc-saved-source">SoundCloud</span>
+        </div>
+        <ol id="sc-saved-list"></ol>
+      </section>
       <div class="library-empty" id="library-empty">
         <h2>Очередь пуста</h2>
         <p>Перетащите файлы сюда или выберите их. Всё остаётся на вашем компьютере.</p>
@@ -281,10 +288,17 @@
           </div>
           <div id="sc-embed"></div>
           <div class="sc-open-row">
+            <button class="button button-primary" id="sc-save" type="button" aria-pressed="false">
+              <svg><use href="#i-list-plus"/></svg><span>Сохранить</span>
+            </button>
             <button class="button button-quiet" id="sc-open-track" type="button">
               <svg><use href="#i-link"/></svg><span>Открыть на SoundCloud</span>
             </button>
-            <p class="sc-tip" id="sc-download-tip">Для скачивания войдите в SoundCloud и выберите «Ещё → Скачать файл», если автор разрешил загрузку.</p>
+            <button class="text-link" id="sc-show-saved" type="button" hidden>Сохранённые</button>
+          </div>
+          <div class="sc-tips">
+            <p class="sc-tip">Сохранённые треки играют через интернет без входа в аккаунт.</p>
+            <p class="sc-tip" id="sc-download-tip">Для скачивания файла войдите в SoundCloud и выберите «Ещё → Скачать файл», если автор разрешил загрузку.</p>
           </div>
         </section>
         <div class="sc-discover" id="sc-discover">
@@ -401,6 +415,18 @@
       </div>
     </div>
 
+    <div id="sc-streambar" hidden>
+      <button type="button" id="sc-return-player" class="mini-track" title="К плееру SoundCloud">
+        <span class="mini-cover"><svg><use href="#i-cloud"/></svg></span>
+        <span class="mini-copy"><span class="mini-title" id="sc-stream-title"></span><span class="mini-artist" id="sc-stream-artist"></span></span>
+      </button>
+      <div class="playback-controls">
+        <button class="icon-button" type="button" id="sc-prev" aria-label="Предыдущий сохранённый трек"><svg><use href="#i-prev"/></svg></button>
+        <button class="button button-quiet" type="button" id="sc-focus">К плееру</button>
+        <button class="icon-button" type="button" id="sc-next" aria-label="Следующий сохранённый трек"><svg><use href="#i-next"/></svg></button>
+      </div>
+      <button class="icon-button" type="button" id="sc-stop" title="Остановить стрим и вернуться к очереди" aria-label="Остановить SoundCloud"><svg><use href="#i-x"/></svg></button>
+    </div>
     <div class="timeline">
       <span id="current-time">0:00</span>
       <div class="seek-wrap" id="seek-wrap">

@@ -30,3 +30,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# Optional smaller portable player. Keep the normal release profile unchanged.
+[profile.compact]
+inherits = "release"
+opt-level = "z"
+panic = "abort"

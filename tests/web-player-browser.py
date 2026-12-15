@@ -452,8 +452,13 @@ def main() -> None:
         assert invoke_call[2]["path"].endswith(f"{FIRST_SONG} ({FIRST_ARTIST}).lrc")
         assert invoke_call[2]["contents"] == lrc.decode("utf-8")
         chrome_page.screenshot(path=ARTIFACTS / "slmr-web-custom-chrome.png", full_page=True)
+        chrome_page.route("https://soundcloud.com/oembed**", lambda route: route.fulfill(status=404))
         chrome_page.route("https://w.soundcloud.com/**", lambda route: route.fulfill(body="widget"))
         chrome_page.evaluate("window.__listeners['soundcloud-return']({payload: '/search/sounds'})")
+        assert chrome_page.locator("#sc-embed iframe").count() == 0
+        for path in ["/search/sounds", "/forss/flickermood", "/forss/flickermood"]:
+            chrome_page.evaluate("path => window.__listeners['soundcloud-save']({payload: path})", path)
+        assert chrome_page.locator(".sc-saved-play").count() == 1
         assert chrome_page.locator("#sc-embed iframe").count() == 0
         chrome_page.evaluate("window.__listeners['soundcloud-return']({payload: '/forss/flickermood'})")
         assert chrome_page.locator("#sc-embed iframe").is_visible()
