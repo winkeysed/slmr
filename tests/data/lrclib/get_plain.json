@@ -1,0 +1,11 @@
+{
+  "id": 777001,
+  "name": "Plain Only",
+  "trackName": "Plain Only",
+  "artistName": "Some Artist",
+  "albumName": "No Timing",
+  "duration": 200,
+  "instrumental": false,
+  "plainLyrics": "First line\nSecond line\nThird line\nFourth line",
+  "syncedLyrics": null
+}

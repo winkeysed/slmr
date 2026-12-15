@@ -1,0 +1,32 @@
+[
+  {
+    "id": 1,
+    "trackName": "Harder Better Faster Stronger (Remix)",
+    "artistName": "Some DJ",
+    "albumName": "Remixes",
+    "duration": 300,
+    "instrumental": false,
+    "plainLyrics": "remix words",
+    "syncedLyrics": "[00:01.00] remix words"
+  },
+  {
+    "id": 2,
+    "trackName": "Harder Better Faster Stronger",
+    "artistName": "Daft Punk Tribute",
+    "albumName": "Covers",
+    "duration": 200,
+    "instrumental": false,
+    "plainLyrics": "tribute words",
+    "syncedLyrics": "[00:02.00] tribute words"
+  },
+  {
+    "id": 3396226,
+    "trackName": "Harder Better Faster Stronger",
+    "artistName": "Daft Punk",
+    "albumName": "Discovery",
+    "duration": 224,
+    "instrumental": false,
+    "plainLyrics": "Work it harder\nMake it better",
+    "syncedLyrics": "[00:15.00] Work it harder\n[00:18.50] Make it better"
+  }
+]

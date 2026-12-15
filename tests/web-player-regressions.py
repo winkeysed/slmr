@@ -1,0 +1,223 @@
+"""Focused regression checks for asynchronous and failure-path player behavior."""
+from __future__ import annotations
+
+import io
+import unittest
+import wave
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PLAYER_URL = (ROOT / "dist" / "index.html").as_uri()
+
+
+def wav_bytes(seconds: int = 4) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(8000)
+        output.writeframes(b"\x00\x00" * 8000 * seconds)
+    return buffer.getvalue()
+
+METADATA_PROBE_MOCK = r"""
+window.__metadataProbes = [];
+window.Audio = class MetadataProbe {
+  constructor() {
+    this.duration = Number.NaN;
+    this.preload = "";
+    this._src = "";
+    this.listeners = new Map();
+    window.__metadataProbes.push(this);
+  }
+  addEventListener(type, listener) { this.listeners.set(type, listener); }
+  removeAttribute(name) { if (name === "src") this._src = ""; }
+  load() {}
+  set src(value) { this._src = value; }
+  get src() { return this._src; }
+  emit(type) { this.listeners.get(type)?.(); }
+};
+"""
+
+FULLSCREEN_MOCK = r"""
+window.__fakeFullscreenElement = null;
+window.__fullscreenExitCalls = 0;
+Object.defineProperty(document, "fullscreenElement", {
+  configurable: true,
+  get: () => window.__fakeFullscreenElement,
+});
+Element.prototype.requestFullscreen = function requestFullscreen() {
+  return new Promise((resolve) => {
+    window.__resolveFullscreenEnter = () => {
+      window.__fakeFullscreenElement = this;
+      document.dispatchEvent(new Event("fullscreenchange"));
+      resolve();
+    };
+  });
+};
+Document.prototype.exitFullscreen = function exitFullscreen() {
+  window.__fullscreenExitCalls += 1;
+  window.__fakeFullscreenElement = null;
+  document.dispatchEvent(new Event("fullscreenchange"));
+  return Promise.resolve();
+};
+"""
+
+SOUNDCLOUD_FETCH_MOCK = r"""
+window.__pendingSoundCloudFetches = [];
+window.fetch = (url, options = {}) => new Promise((resolve, reject) => {
+  window.__pendingSoundCloudFetches.push({ url: String(url), options, resolve, reject });
+});
+"""
+
+
+class PlayerRegressions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.playwright = sync_playwright().start()
+        cls.browser = cls.playwright.chromium.launch(headless=True)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def setUp(self) -> None:
+        self.context = self.browser.new_context(viewport={"width": 1440, "height": 900})
+        self.page = self.context.new_page()
+        self.errors: list[str] = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+
+    def tearDown(self) -> None:
+        self.context.close()
+
+    def open_player(self, init_script: str | None = None) -> None:
+        if init_script:
+            self.page.add_init_script(init_script)
+        self.page.goto(PLAYER_URL)
+        self.page.wait_for_load_state("load")
+
+    def import_placeholder_tracks(self, count: int = 2) -> None:
+        files = [
+            {"name": f"Track {index} (Test).wav", "mimeType": "audio/wav", "buffer": b"invalid"}
+            for index in range(count)
+        ]
+        self.page.locator("#file-input").set_input_files(files)
+        self.page.wait_for_function(f"document.querySelectorAll('.track-item').length === {count}")
+        self.page.wait_for_function(f"window.__metadataProbes.length === {count}")
+
+    def emit_metadata(self, index: int, seconds: int) -> None:
+        self.page.evaluate(
+            "({ index, seconds }) => {"
+            " const probe = window.__metadataProbes[index];"
+            " probe.duration = seconds; probe.emit('loadedmetadata');"
+            "}",
+            {"index": index, "seconds": seconds},
+        )
+
+    def test_removed_track_metadata_does_not_reenter_total(self) -> None:
+        self.open_player(METADATA_PROBE_MOCK)
+        self.import_placeholder_tracks()
+        self.emit_metadata(0, 120)
+        self.assertIn("2:00", self.page.locator("#queue-duration").inner_text())
+
+        self.page.locator(".remove-track").nth(1).evaluate("button => button.click()")
+        self.emit_metadata(1, 60)
+
+        self.assertEqual(self.page.locator(".track-item").count(), 1)
+        self.assertIn("2:00", self.page.locator("#queue-duration").inner_text())
+        self.assertNotIn("3:00", self.page.locator("#queue-duration").inner_text())
+        self.assertEqual(self.errors, [])
+
+    def test_cleared_track_metadata_does_not_restore_total(self) -> None:
+        self.open_player(METADATA_PROBE_MOCK)
+        self.import_placeholder_tracks()
+        self.emit_metadata(0, 120)
+        self.page.locator("#clear-queue").click()
+        self.emit_metadata(1, 60)
+
+        self.assertEqual(self.page.locator(".track-item").count(), 0)
+        self.assertTrue(self.page.locator("#queue-duration").is_hidden())
+        self.assertEqual(self.errors, [])
+
+    def test_unavailable_web_audio_does_not_activate_fx(self) -> None:
+        self.open_player(
+            "Object.defineProperty(window, 'AudioContext', {value: undefined});"
+            "Object.defineProperty(window, 'webkitAudioContext', {value: undefined});"
+        )
+        self.page.locator("#fx-toggle").click()
+        for selector in ["#fx-reverb", "#fx-bass", "#fx-lofi", "#fx-pan8d"]:
+            self.page.locator(selector).click()
+            self.assertEqual(self.page.locator(selector).get_attribute("aria-pressed"), "false")
+
+        self.assertTrue(self.page.locator("#fx-count").is_hidden())
+        self.page.locator("#fx-preset-slowed").click()
+        self.assertEqual(self.page.locator("#fx-preset-slowed").get_attribute("aria-pressed"), "false")
+        self.assertEqual(self.page.locator("#audio").evaluate("audio => audio.playbackRate"), 1)
+        saved_fx = self.page.evaluate(
+            "JSON.parse(localStorage.getItem('slmr-web-settings-v1')).fx"
+        )
+        self.assertFalse(any(saved_fx[key] for key in ["reverb", "bass", "lofi", "pan8d"]))
+        self.assertEqual(self.errors, [])
+
+    def test_fullscreen_exit_wins_over_pending_enter(self) -> None:
+        self.open_player(FULLSCREEN_MOCK)
+        self.page.locator("#fullscreen-toggle").click()
+        self.page.wait_for_function("typeof window.__resolveFullscreenEnter === 'function'")
+        self.page.locator("#fullscreen-toggle").click()
+        self.page.evaluate("window.__resolveFullscreenEnter()")
+        self.page.wait_for_timeout(100)
+
+        self.assertFalse(self.page.locator("body").evaluate("body => body.classList.contains('cinema-mode')"))
+        self.assertIsNone(self.page.evaluate("document.fullscreenElement"))
+        self.assertEqual(self.page.evaluate("window.__fullscreenExitCalls"), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_audio_resume_failure_does_not_report_playback(self) -> None:
+        self.open_player("""
+            const NativeAudioContext = window.AudioContext;
+            window.AudioContext = class extends NativeAudioContext {
+                get state() { return 'suspended'; }
+                resume() { return Promise.reject(new Error('resume denied')); }
+            };
+        """)
+        self.page.locator("#file-input").set_input_files({
+            "name": "resume.wav",
+            "mimeType": "audio/wav",
+            "buffer": wav_bytes(),
+        })
+        self.page.wait_for_selector(".track-item")
+        self.page.locator("#play").click()
+        self.page.wait_for_timeout(150)
+        self.assertTrue(self.page.locator("#audio").evaluate("audio => audio.paused"))
+        self.assertIn("resume denied", self.page.locator("#toast").inner_text())
+
+    def test_source_reset_invalidates_pending_soundcloud_search(self) -> None:
+        self.open_player(SOUNDCLOUD_FETCH_MOCK)
+        self.page.locator("#tab-soundcloud").click()
+        self.page.locator("#sc-config-toggle").click()
+        self.page.locator("#sc-endpoint-input").fill("http://localhost:8787/api/soundcloud/search")
+        self.page.locator("#sc-endpoint-save").click()
+        self.page.locator("#sc-search-input").fill("slow request")
+        self.page.locator("#sc-search-submit").click()
+        self.page.wait_for_function("window.__pendingSoundCloudFetches.length === 1")
+
+        self.page.locator("#sc-endpoint-reset").click()
+        self.page.evaluate(
+            """() => window.__pendingSoundCloudFetches[0].resolve(new Response(JSON.stringify([{
+              id: 'stale-track', kind: 'track', title: 'Stale Result', artist: 'Old Proxy',
+              duration: 10, plays: 1, waveform: [], streamUrl: null, preview: false,
+            }]), {status: 200, headers: {'Content-Type': 'application/json'}}))"""
+        )
+        self.page.wait_for_timeout(100)
+
+        self.assertTrue(self.page.locator("#sc-loading").is_hidden())
+        self.assertTrue(self.page.locator("#sc-discover").is_visible())
+        self.assertTrue(self.page.evaluate("window.__pendingSoundCloudFetches[0].options.signal.aborted"))
+        self.assertEqual(self.page.locator(".sc-card").count(), 0)
+        self.assertEqual(self.errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
