@@ -1,9 +1,9 @@
-/* Автономный браузерный плеер. Локальные файлы, Web Audio FX, визуализатор и макет SoundCloud. */
+/* Автономный браузерный плеер. Локальные файлы, Web Audio FX, визуализатор и SoundCloud. */
 (() => {
   "use strict";
 
   const {
-    activeLyricIndex, buildSoundCloudPreviewResults, extension,
+    activeLyricIndex, soundCloudSearchUrl, extension,
     filterSoundCloudResults, formatCompactCount, formatTime, formatTotalDuration,
     hasAudioExtension, nameStem, normalizeSoundCloudFilters, parseLyrics,
     parseSoundCloudUrl, pathStem, trackCountLabel, trackInfoFromPath,
@@ -38,7 +38,7 @@
     scDiscover: $("#sc-discover"), scEmptyResults: $("#sc-empty-results"),
     scEndpointInput: $("#sc-endpoint-input"), scEndpointReset: $("#sc-endpoint-reset"),
     scEndpointSave: $("#sc-endpoint-save"), scLoading: $("#sc-loading"), scModeLabel: $("#sc-mode-label"),
-    scPresets: $("#sc-presets"), scPreviewBanner: $("#sc-preview-banner"),
+    scPresets: $("#sc-presets"), scPlayer: $("#sc-player"), scEmbed: $("#sc-embed"),
     scRecentBlock: $("#sc-recent-block"), scRecentList: $("#sc-recent-list"),
     scResetFilters: $("#sc-reset-filters"), scResultsList: $("#sc-results-list"),
     scResultsMeta: $("#sc-results-meta"), scResultsWrap: $("#sc-results-wrap"),
@@ -114,7 +114,6 @@
     scQuery: "",
     scRawResults: [],
     scVisibleResults: [],
-    scPreviewMode: true,
     scSearched: false,
     seeking: false,
     findingLyrics: false,
@@ -615,9 +614,10 @@
     elements.findLyrics.querySelector("span").textContent = "Найти текст";
   }
 
-  async function registerLyricsFile(file) {
+  async function registerLyricsFile(file, isCurrent = () => true) {
     const path = filePath(file);
     const raw = await file.text();
+    if (!isCurrent()) return null;
     const lyricsDocument = {
       ...parseLyrics(raw),
       raw,
@@ -672,7 +672,144 @@
     probe.src = track.url;
   }
 
-  async function addFiles(fileList) {
+  /* Remember only a browser-granted handle, never paths or file contents. */
+  const DIRECTORY_FORGOTTEN = "slmr-music-directory-forgotten";
+  let musicDirectory = null;
+
+  function directoryForgotten(value) {
+    try {
+      if (value !== undefined) localStorage.setItem(DIRECTORY_FORGOTTEN, value ? "1" : "0");
+      return localStorage.getItem(DIRECTORY_FORGOTTEN) === "1";
+    } catch {
+      return false;
+    }
+  }
+  let directoryRevision = 0;
+
+  function directoryUI(needsPermission = false) {
+    $("#remembered-folder").hidden = !musicDirectory;
+    $("#restore-folder").hidden = !needsPermission;
+    $("#folder-name").textContent = musicDirectory?.name || "";
+    $("#folder-name").title = musicDirectory?.name || "";
+  }
+
+  async function directoryStore(action, handle) {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("slmr-music-directory", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("directory");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction("directory", action === "get" ? "readonly" : "readwrite");
+        const store = tx.objectStore("directory");
+        const request = action === "get" ? store.get("last")
+          : action === "put" ? store.put(handle, "last") : store.delete("last");
+        tx.oncomplete = () => resolve(request.result);
+        tx.onerror = tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  function forgetDirectory() {
+    directoryRevision += 1;
+    // Synchronous tombstone also survives closing/reloading before IDB commits.
+    directoryForgotten(true);
+    musicDirectory = null;
+    directoryUI();
+    void directoryStore("delete").catch(() => {
+      notify("Не удалось забыть папку в хранилище браузера", true);
+    });
+  }
+
+  async function directoryFiles(handle, prefix = handle.name) {
+    const files = [];
+    for await (const entry of handle.values()) {
+      const path = `${prefix}/${entry.name}`;
+      if (entry.kind === "directory") {
+        files.push(...await directoryFiles(entry, path));
+      } else if (hasAudioExtension(entry.name) || ["lrc", "txt"].includes(extension(entry.name))) {
+        const file = await entry.getFile();
+        droppedPaths.set(file, path);
+        files.push(file);
+      }
+    }
+    return files;
+  }
+
+  async function loadDirectory(handle, revision) {
+    try {
+      const files = await directoryFiles(handle);
+      if (revision !== directoryRevision) return;
+      directoryUI();
+      await addFiles(files, () => revision === directoryRevision);
+    } catch (error) {
+      if (revision !== directoryRevision) return;
+      directoryUI(true);
+      notify(error.name === "NotFoundError"
+        ? "Папка недоступна. Выберите другую папку или забудьте её."
+        : "Нет доступа к папке. Нажмите «Восстановить» или выберите другую.", true);
+    }
+  }
+
+  async function restoreDirectory(requestPermission = false) {
+    const revision = directoryRevision;
+    if (!musicDirectory && directoryForgotten()) return;
+    try {
+      const handle = musicDirectory || await directoryStore("get");
+      if (!handle || revision !== directoryRevision) return;
+      musicDirectory = handle;
+      // requestPermission must run directly from a click, never during startup.
+      const permission = requestPermission
+        ? await handle.requestPermission({ mode: "read" })
+        : await handle.queryPermission({ mode: "read" });
+      if (revision !== directoryRevision) return;
+      directoryUI(permission !== "granted");
+      if (permission === "granted") await loadDirectory(handle, revision);
+      else if (requestPermission) notify("Доступ к папке не предоставлен", true);
+    } catch {
+      if (revision !== directoryRevision) return;
+      directoryUI(Boolean(musicDirectory));
+      if (musicDirectory) notify("Не удалось восстановить папку. Выберите её заново.", true);
+    }
+  }
+
+  async function rememberDirectory(handle) {
+    const revision = ++directoryRevision;
+    musicDirectory = handle;
+    directoryUI();
+    // Start the write before traversal, so a subsequent Forget deletes it last.
+    try {
+      directoryForgotten(true);
+      await directoryStore("put", handle);
+      if (revision === directoryRevision) directoryForgotten(false);
+    } catch {
+      notify("Папка открыта, но браузер не разрешил запомнить её", true);
+    }
+    if (revision === directoryRevision) await loadDirectory(handle, revision);
+  }
+
+  async function chooseDirectory() {
+    if (typeof window.showDirectoryPicker !== "function") {
+      elements.folderInput.click();
+      return;
+    }
+    try {
+      const handle = await window.showDirectoryPicker({ mode: "read", id: "slmr-music" });
+      await rememberDirectory(handle);
+    } catch (error) {
+      // Cancelling must preserve the previous remembered directory and queue.
+      if (error.name !== "AbortError") {
+        elements.folderInput.click();
+        notify("Выберите папку. В этом режиме её нельзя запомнить.", true);
+      }
+    }
+  }
+
+  async function addFiles(fileList, isCurrent = () => true) {
     const files = Array.from(fileList || []);
     const lyricFiles = files.filter((file) => ["lrc", "txt"].includes(extension(file.name)));
     const audioFiles = files.filter((file) => hasAudioExtension(file.name));
@@ -682,13 +819,15 @@
 
     for (const file of lyricFiles) {
       try {
-        await registerLyricsFile(file);
+        await registerLyricsFile(file, isCurrent);
+        if (!isCurrent()) return;
         addedLyrics += 1;
       } catch {
         notify(`Не удалось прочитать текст: ${file.name}`, true);
       }
     }
 
+    if (!isCurrent()) return;
     for (const file of audioFiles) {
       const path = filePath(file);
       const identity = `${path.toLowerCase()}:${file.size}:${file.lastModified}`;
@@ -882,6 +1021,7 @@
   }
 
   function clearQueue() {
+    forgetDirectory();
     cancelLyricRequest();
     audio.pause();
     audio.removeAttribute("src");
@@ -1383,9 +1523,10 @@
     const raw = elements.scSearchInput.value.trim();
     const parsed = parseSoundCloudUrl(raw);
     elements.scSearchClear.hidden = !raw.length;
+    $("#sc-search-submit span").textContent = parsed && scConnectedMode() === "official" ? "Открыть" : "Найти";
     if (parsed) {
-      const kindNames = { track: "трек", playlist: "плейлист", artist: "профиль исполнителя", shortlink: "короткую ссылку" };
-      elements.scUrlHintText.textContent = `Распознана ссылка SoundCloud (${kindNames[parsed.kind] || "объект"}): ${parsed.titleGuess}`;
+      const kindNames = { track: "трек", playlist: "плейлист", artist: "профиль исполнителя", shortlink: "короткая ссылка" };
+      elements.scUrlHintText.textContent = `${parsed.titleGuess} · ${kindNames[parsed.kind] || "SoundCloud"}`;
       elements.scUrlHint.hidden = false;
     } else {
       elements.scUrlHint.hidden = true;
@@ -1396,7 +1537,7 @@
     if (scCustomAdapter && typeof scCustomAdapter.search === "function") return "adapter";
     if (window.__TAURI__?.core?.invoke && window.__SLMR_SC_TAURI_ENABLED__) return "tauri";
     if (state.scEndpoint) return "proxy";
-    return "preview";
+    return "official";
   }
 
   function updateScSourceStatus() {
@@ -1405,12 +1546,19 @@
       adapter: "Внешний адаптер SlmrSoundCloud",
       tauri: "Tauri soundcloud_search",
       proxy: "Пользовательский API-прокси",
-      preview: "Локальный макет (без API)",
+      official: "Сайт SoundCloud",
     };
-    const pillLabels = { adapter: "Адаптер подключён", tauri: "Tauri API", proxy: "Прокси API", preview: "Режим макета" };
+    const pillLabels = { adapter: "Адаптер подключён", tauri: "Tauri API", proxy: "Прокси API", official: "Поиск и музыка" };
+    updateScUrlHint();
     elements.scModeLabel.textContent = labels[mode];
     elements.scStatusPill.textContent = pillLabels[mode];
-    elements.scStatusPill.classList.toggle("connected", mode !== "preview");
+    elements.scStatusPill.hidden = mode === "official";
+    elements.scStatusPill.classList.toggle("connected", mode !== "official");
+    $(".sc-toolbar-right").hidden = mode === "official";
+    $("#sc-search-tip").hidden = mode !== "official";
+    $("#sc-search-tip").textContent = window.__TAURI__?.core?.invoke
+      ? "Поиск откроется в отдельном окне slmr. Чтобы слушать здесь, вставьте ссылку на трек или плейлист."
+      : "Поиск откроется в новой вкладке. Чтобы слушать здесь, вставьте ссылку на трек или плейлист.";
   }
 
   async function fetchSoundCloudResults(query, filters, signal) {
@@ -1418,12 +1566,12 @@
     if (mode === "adapter") {
       const results = await scCustomAdapter.search({ query, ...filters });
       if (!Array.isArray(results)) throw new Error("Адаптер SoundCloud вернул некорректный ответ");
-      return { items: results, live: true };
+      return results;
     }
     if (mode === "tauri") {
       const results = await window.__TAURI__.core.invoke("soundcloud_search", { query, filters });
       if (!Array.isArray(results)) throw new Error("Tauri soundcloud_search вернул некорректный ответ");
-      return { items: results, live: true };
+      return results;
     }
     if (mode === "proxy") {
       const url = new URL(state.scEndpoint);
@@ -1436,11 +1584,11 @@
       const payload = await response.json();
       const results = Array.isArray(payload) ? payload : payload.results;
       if (!Array.isArray(results)) throw new Error("Прокси должен вернуть массив треков или { results: [...] }");
-      return { items: results, live: true };
+      return results;
     }
 
     await new Promise((resolve) => window.setTimeout(resolve, 320));
-    return { items: buildSoundCloudPreviewResults(query, {}), live: false };
+    return { items: soundCloudSearchUrl(query, {}), live: false };
   }
 
   function renderScRecent() {
@@ -1468,7 +1616,7 @@
 
   function rememberScQuery(query) {
     const trimmed = query.trim();
-    if (!trimmed) return;
+    if (!trimmed || /(?:https?:\/\/|soundcloud\.com\/)/i.test(trimmed)) return;
     state.scRecent = [trimmed, ...state.scRecent.filter((item) => item !== trimmed)].slice(0, 8);
     renderScRecent();
     savePreferences();
@@ -1557,7 +1705,6 @@
     const totalCount = state.scRawResults.length;
     const filtersActive = state.scFilters.kind !== "all" || state.scFilters.duration !== "any";
     elements.scResultsMeta.textContent = `По запросу «${state.scQuery}»${filtersActive ? ` · отфильтровано ${filteredCount} из ${totalCount}` : ` · ${trackCountLabel(totalCount)}`}`;
-    elements.scPreviewBanner.hidden = !state.scPreviewMode;
     elements.scEmptyResults.hidden = filteredCount > 0;
     elements.scResultsWrap.hidden = !state.scSearched || (!filteredCount && !filtersActive);
 
@@ -1576,6 +1723,7 @@
   }
 
   function cancelSoundCloudSearch(showDiscover = false) {
+    closeSoundCloudPlayer();
     scRequest += 1;
     if (scController) {
       scController.abort();
@@ -1592,11 +1740,67 @@
     elements.scDiscover.hidden = false;
   }
 
+  function closeSoundCloudPlayer() {
+    elements.scEmbed.replaceChildren();
+    elements.scPlayer.hidden = true;
+    if (!state.scSearched) elements.scDiscover.hidden = false;
+  }
+
+  function showSoundCloudPlayer(parsed) {
+    cancelSoundCloudSearch(true);
+    audio.pause();
+    const playlist = parsed.kind === "playlist";
+    const frame = document.createElement("iframe");
+    const src = new URL("https://w.soundcloud.com/player/");
+    src.searchParams.set("url", parsed.normalizedUrl);
+    src.searchParams.set("auto_play", "false");
+    src.searchParams.set("show_comments", "false");
+    frame.title = `SoundCloud: ${parsed.titleGuess}`;
+    frame.allow = "autoplay";
+    frame.height = playlist ? "360" : "166";
+    frame.src = src.href;
+    elements.scEmbed.replaceChildren(frame);
+    $("#sc-player-kind").textContent = playlist ? "Плейлист SoundCloud" : "Трек SoundCloud";
+    $("#sc-open-track").dataset.url = parsed.normalizedUrl;
+    $("#sc-download-tip").hidden = playlist;
+    elements.scDiscover.hidden = true;
+    elements.scPlayer.hidden = false;
+    $("#sc-scroll").scrollTop = 0;
+  }
+
+  async function openSoundCloudPage(url) {
+    try {
+      if (window.__TAURI__?.core?.invoke) {
+        await window.__TAURI__.core.invoke("open_soundcloud", { url });
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      audio.pause();
+      closeSoundCloudPlayer();
+    } catch {
+      notify("Не удалось открыть SoundCloud. Проверьте подключение и повторите попытку.", true);
+    }
+  }
+
   async function runSoundCloudSearch() {
     const query = elements.scSearchInput.value.trim();
     if (!query) {
       elements.scSearchInput.focus();
       notify("Введите название трека, исполнителя или ссылку SoundCloud");
+      return;
+    }
+    if (scConnectedMode() === "official") {
+      const parsed = parseSoundCloudUrl(query);
+      if (parsed?.kind === "track" || parsed?.kind === "playlist") {
+        showSoundCloudPlayer(parsed);
+      } else if (parsed) {
+        await openSoundCloudPage(parsed.normalizedUrl);
+      } else if (/^(?:\w+:\/\/|(?:[\w-]+\.)?soundcloud\.com\/)/i.test(query)) {
+        notify("Вставьте публичную ссылку SoundCloud или введите название трека", true);
+      } else {
+        rememberScQuery(query);
+        await openSoundCloudPage(soundCloudSearchUrl(query, state.scFilters.kind));
+      }
       return;
     }
     scController?.abort();
@@ -1612,10 +1816,9 @@
     rememberScQuery(query);
 
     try {
-      const { items, live } = await fetchSoundCloudResults(query, state.scFilters, controller.signal);
+      const items = await fetchSoundCloudResults(query, state.scFilters, controller.signal);
       if (requestId !== scRequest) return;
       state.scRawResults = items;
-      state.scPreviewMode = !live;
       state.scSearched = true;
       renderSoundCloudResults();
       if (!items.length) {
@@ -1640,7 +1843,7 @@
       return;
     }
     if (item.preview) {
-      notify("Карточка предпросмотра: подключите SoundCloud API в «Источник / API» для добавления и прослушивания", true);
+      notify("Карточка предпросмотра: подключите SoundCloud API в «Источник» для добавления и прослушивания", true);
       setFxOpen(false);
       elements.scConfigPanel.hidden = false;
       elements.scConfigToggle.setAttribute("aria-expanded", "true");
@@ -1658,7 +1861,6 @@
     updateScSourceStatus();
     elements.scEndpointInput.value = state.scEndpoint;
     renderScRecent();
-    updateScUrlHint();
   }
 
   window.slmrRegisterSoundCloudProvider = (adapter) => {
@@ -1697,10 +1899,19 @@
   }
 
   async function droppedFiles(dataTransfer) {
-    const entries = Array.from(dataTransfer.items || [])
+    const items = Array.from(dataTransfer.items || []);
+    const entries = items
       .map((item) => item.webkitGetAsEntry?.())
       .filter(Boolean);
     if (!entries.length) return Array.from(dataTransfer.files || []);
+    if (items.length === 1 && entries[0].isDirectory && items[0].getAsFileSystemHandle) {
+      // Capture both APIs during the drop event; the data store is cleared afterwards.
+      const handle = await items[0].getAsFileSystemHandle().catch(() => null);
+      if (handle?.kind === "directory") {
+        await rememberDirectory(handle);
+        return null;
+      }
+    }
     const files = await Promise.all(entries.map(readDroppedEntry));
     return files.flat();
   }
@@ -1723,7 +1934,9 @@
   function bindEvents() {
     elements.addFiles.addEventListener("click", () => elements.fileInput.click());
     elements.emptyAdd.addEventListener("click", () => elements.fileInput.click());
-    elements.addFolder.addEventListener("click", () => elements.folderInput.click());
+    elements.addFolder.addEventListener("click", () => void chooseDirectory());
+    $("#restore-folder").addEventListener("click", () => void restoreDirectory(true));
+    $("#forget-folder").addEventListener("click", forgetDirectory);
     elements.addLyrics.addEventListener("click", () => elements.lyricsInput.click());
     elements.downloadLyrics.addEventListener("click", () => void downloadCurrentLyrics());
     elements.fileInput.addEventListener("change", async () => {
@@ -1858,6 +2071,20 @@
 
     elements.emptySoundCloud.addEventListener("click", () => openSoundCloudSearch());
     elements.searchInSoundCloud.addEventListener("click", () => openSoundCloudSearch(elements.search.value));
+    $("#sc-close-player").addEventListener("click", closeSoundCloudPlayer);
+    $("#sc-open-track").addEventListener("click", (event) => void openSoundCloudPage(event.currentTarget.dataset.url));
+    const listen = window.__TAURI__?.event?.listen;
+    if (listen) {
+      void listen("soundcloud-download", ({ payload }) => notify(payload));
+      void listen("soundcloud-return", ({ payload }) => {
+        openSoundCloudSearch();
+        const parsed = payload && parseSoundCloudUrl(`https://soundcloud.com${payload}`);
+        if (parsed?.kind !== "track" && parsed?.kind !== "playlist") return;
+        elements.scSearchInput.value = parsed.normalizedUrl;
+        updateScUrlHint();
+        showSoundCloudPlayer(parsed);
+      });
+    }
     elements.scSearchForm.addEventListener("submit", (event) => {
       event.preventDefault();
       void runSoundCloudSearch();
@@ -1887,7 +2114,7 @@
       state.scEndpoint = endpoint;
       updateScSourceStatus();
       savePreferences();
-      notify(endpoint ? "Прокси SoundCloud сохранён" : "Прокси отключён: включён локальный макет");
+      notify(endpoint ? "Прокси SoundCloud сохранён" : "Прокси отключён");
     });
     elements.scEndpointReset.addEventListener("click", () => {
       const hadEndpoint = Boolean(state.scEndpoint);
@@ -1969,6 +2196,7 @@
     });
     audio.addEventListener("timeupdate", updateProgress);
     audio.addEventListener("play", () => {
+      if (!elements.scPlayer.hidden) closeSoundCloudPlayer();
       updatePlaybackUI();
       cancelAnimationFrame(progressFrame);
       progressFrame = requestAnimationFrame(progressLoop);
@@ -2017,7 +2245,8 @@
       dragDepth = 0;
       elements.dropOverlay.hidden = true;
       try {
-        await addFiles(await droppedFiles(event.dataTransfer));
+        const files = await droppedFiles(event.dataTransfer);
+        if (files) await addFiles(files);
       } catch {
         notify("Не удалось прочитать перетащенные файлы", true);
       }
@@ -2167,4 +2396,5 @@
   setVisualizerMode(state.visualizerMode);
   renderCurrent();
   bindLaunchMotion();
+  if (typeof window.showDirectoryPicker === "function") void restoreDirectory();
 })();
