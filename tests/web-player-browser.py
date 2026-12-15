@@ -62,6 +62,7 @@ def main() -> None:
         page.goto((ROOT / "dist" / "index.html").as_uri())
         page.wait_for_load_state("load")
 
+        page.wait_for_function("!document.body.classList.contains('launching')", timeout=3000)
         assert page.title() == "slmr \u2014 \u0432\u0435\u0431-\u043f\u043b\u0435\u0435\u0440"
         assert page.locator("#library-empty").is_visible()
         assert page.locator("#add-files").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(243, 243, 243)"
@@ -244,7 +245,7 @@ def main() -> None:
         chrome_page.goto((ROOT / "dist" / "index.html").as_uri())
         chrome_page.wait_for_load_state("load")
         chrome_page.wait_for_function("document.body.classList.contains('desktop-window')")
-        assert chrome_page.locator("#window-controls").is_visible()
+        chrome_page.locator("#window-controls").wait_for(state="visible")
         assert chrome_page.locator("body").evaluate("body => getComputedStyle(body).borderRadius") == "14px"
         chrome_page.locator("#window-minimize").click()
         chrome_page.locator("#window-maximize").click()
