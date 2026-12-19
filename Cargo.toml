@@ -16,7 +16,7 @@ default-members = ['crates/slmm-webview']
 edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-only"
-version = "1.1.1"
+version = "1.2.0"
 
 [workspace.dependencies]
 # Общие версии: крейты не должны расходиться.
