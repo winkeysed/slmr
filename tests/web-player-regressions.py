@@ -64,14 +64,6 @@ Document.prototype.exitFullscreen = function exitFullscreen() {
 };
 """
 
-SOUNDCLOUD_FETCH_MOCK = r"""
-window.__pendingSoundCloudFetches = [];
-window.fetch = (url, options = {}) => new Promise((resolve, reject) => {
-  window.__pendingSoundCloudFetches.push({ url: String(url), options, resolve, reject });
-});
-"""
-
-
 class PlayerRegressions(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -135,7 +127,7 @@ class PlayerRegressions(unittest.TestCase):
                 self.assertCountEqual(targets[1:], ["topbar", "library", stage, "playerbar"])
                 self.assertTrue(self.page.locator(".launch-mark").is_hidden())
                 if width == 1200:
-                    self.page.locator("#tab-soundcloud").click()
+                    self.assertTrue(self.page.locator("#tab-soundcloud").is_disabled())
                     self.page.locator("#tab-lyrics").click()
                 else:
                     self.page.locator("[data-view=lyrics]").click()
@@ -250,29 +242,50 @@ class PlayerRegressions(unittest.TestCase):
         self.assertEqual(self.page.locator("#play-icon").get_attribute("href"), "#i-play")
         self.assertEqual(self.errors, [])
 
-    def test_source_reset_invalidates_pending_soundcloud_search(self) -> None:
-        self.open_player(SOUNDCLOUD_FETCH_MOCK)
-        self.page.locator("#tab-soundcloud").click()
-        self.page.locator("#sc-config-toggle").click()
-        self.page.locator("#sc-endpoint-input").fill("http://localhost:8787/api/soundcloud/search")
-        self.page.locator("#sc-endpoint-save").click()
-        self.page.locator("#sc-search-input").fill("slow request")
-        self.page.locator("#sc-search-submit").click()
-        self.page.wait_for_function("window.__pendingSoundCloudFetches.length === 1")
-
-        self.page.locator("#sc-endpoint-reset").click()
-        self.page.evaluate(
-            """() => window.__pendingSoundCloudFetches[0].resolve(new Response(JSON.stringify([{
-              id: 'stale-track', kind: 'track', title: 'Stale Result', artist: 'Old Proxy',
-              duration: 10, plays: 1, waveform: [], streamUrl: null, preview: false,
-            }]), {status: 200, headers: {'Content-Type': 'application/json'}}))"""
-        )
-        self.page.wait_for_timeout(100)
-
-        self.assertTrue(self.page.locator("#sc-loading").is_hidden())
-        self.assertTrue(self.page.locator("#sc-discover").is_visible())
-        self.assertTrue(self.page.evaluate("window.__pendingSoundCloudFetches[0].options.signal.aborted"))
-        self.assertEqual(self.page.locator(".sc-card").count(), 0)
+    def test_soundcloud_is_disabled_even_with_legacy_configuration(self) -> None:
+        import json
+        settings = {"scEndpoint": "https://proxy.example.test/search", "scRecent": ["old query"]}
+        saved = [{"url": "https://soundcloud.com/forss/flickermood", "title": "Saved", "artist": "Artist"}]
+        self.open_player("""
+            window.__scCalls = [];
+            window.__SLMR_SC_TAURI_ENABLED__ = true;
+            window.SlmrSoundCloud = {search: () => {window.__scCalls.push('adapter'); return [];}};
+            window.open = () => {window.__scCalls.push('open');};
+            window.fetch = (...args) => {window.__scCalls.push('fetch'); return Promise.reject(new Error('unexpected network'));};
+            window.__TAURI__ = {
+                core: {invoke: async (...args) => {window.__scCalls.push(args);}},
+                event: {listen: async (...args) => {window.__scCalls.push(args[0]);}},
+            };
+            localStorage.setItem('slmr-web-settings-v1', SETTINGS);
+            localStorage.setItem('slmr.soundcloud.saved.v1', SAVED);
+        """.replace("SETTINGS", json.dumps(json.dumps(settings))).replace("SAVED", json.dumps(json.dumps(saved))))
+        self.assertTrue(self.page.locator("#tab-soundcloud").is_disabled())
+        self.assertTrue(self.page.locator("#soundcloud-panel").is_hidden())
+        self.assertTrue(self.page.locator("#sc-saved").is_hidden())
+        self.assertTrue(self.page.locator("#sc-streambar").is_hidden())
+        self.page.locator("#library-empty").wait_for(state="visible")
+        self.assertTrue(self.page.evaluate("typeof window.slmrRegisterSoundCloudProvider === 'undefined'"))
+        for selector in ["#empty-soundcloud", "#search-in-soundcloud", "#tab-soundcloud", "[data-view=soundcloud]", "#sc-search-submit"]:
+            self.page.locator(selector).evaluate("el => el.dispatchEvent(new MouseEvent('click', {bubbles:true}))")
+        self.page.locator("#sc-search-form").evaluate("el => el.dispatchEvent(new Event('submit', {cancelable:true}))")
+        self.assertEqual(self.page.evaluate("window.__scCalls"), [])
+        self.assertEqual(self.page.locator("iframe").count(), 0)
+        for width in [1200, 390]:
+            self.page.set_viewport_size({"width": width, "height": 800})
+            self.assertTrue(self.page.locator("#soundcloud-panel").is_hidden())
+            self.assertTrue(self.page.locator("[data-view=soundcloud]").is_disabled())
+        self.page.locator("#file-input").set_input_files([
+            {"name": "Local (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+            {"name": "Next (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+        ])
+        self.page.locator("#play").click()
+        self.page.wait_for_function("!document.querySelector('#audio').paused")
+        self.page.locator("#next").click()
+        self.assertEqual(self.page.locator("#mini-title").inner_text(), "Next")
+        self.page.locator("#play").click()
+        self.assertEqual(self.page.evaluate("window.__scCalls"), [])
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('slmr.soundcloud.saved.v1'))"), saved)
+        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('slmr-web-settings-v1')).scEndpoint"), settings["scEndpoint"])
         self.assertEqual(self.errors, [])
 
 

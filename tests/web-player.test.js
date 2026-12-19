@@ -157,3 +157,24 @@ test("duration and compact count formatting support SoundCloud metadata", () => 
   assert.equal(formatCompactCount(12500), "12.5K");
   assert.equal(formatCompactCount(1200000), "1.2M");
 });
+
+
+test("SoundCloud is isolated from the shipped native commands and network policy", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const read = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+  const app = read("dist/app.js");
+  const native = read("crates/slmm-webview/src/main.rs");
+  const config = JSON.parse(read("crates/slmm-webview/tauri.conf.json"));
+  // Pure SoundCloud parsing helpers remain tested above for future development,
+  // but neither legacy settings nor an injected provider can enable this build.
+  assert.match(app, /const SOUNDCLOUD_ENABLED = false;/);
+  assert.doesNotMatch(native, /^\s*mod soundcloud;/m);
+  assert.doesNotMatch(native, /soundcloud::open_soundcloud/);
+  assert.match(native, /generate_handler!\[save_lyrics\]/);
+  const policy = config.app.security.csp;
+  assert.match(policy, /frame-src 'none'/);
+  assert.match(policy, /media-src 'self' blob:;/);
+  assert.match(policy, /connect-src 'self' https:\/\/lrclib\.net;/);
+  assert.doesNotMatch(policy, /soundcloud|localhost|127\.0\.0\.1/);
+});

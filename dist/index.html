@@ -67,7 +67,7 @@
       <button class="stage-tab active" id="tab-lyrics" type="button" role="tab" aria-selected="true" data-stage-tab="lyrics">
         <svg><use href="#i-lyrics"/></svg><span>Плеер</span>
       </button>
-      <button class="stage-tab" id="tab-soundcloud" type="button" role="tab" aria-selected="false" data-stage-tab="soundcloud">
+      <button class="stage-tab" id="tab-soundcloud" type="button" role="tab" aria-selected="false" data-stage-tab="soundcloud" disabled title="SoundCloud: стриминг в разработке">
         <svg><use href="#i-cloud"/></svg><span>SoundCloud</span>
       </button>
     </div>
@@ -122,7 +122,7 @@
         <kbd>/</kbd>
       </label>
 
-      <section id="sc-saved" aria-label="Сохранённые в slmr" hidden>
+      <section id="sc-saved" aria-label="Сохранённые в slmr" hidden inert>
         <div class="sc-section-head">
           <h3><svg><use href="#i-cloud"/></svg>Сохранённые <span id="sc-saved-count"></span></h3>
           <span class="sc-saved-source">SoundCloud</span>
@@ -134,7 +134,7 @@
         <p>Перетащите файлы сюда или выберите их. Всё остаётся на вашем компьютере.</p>
         <div class="empty-actions">
           <button class="button button-primary" id="empty-add" type="button">Выбрать файлы</button>
-          <button class="button button-quiet" id="empty-soundcloud" type="button">
+          <button class="button button-quiet" id="empty-soundcloud" type="button" hidden disabled title="SoundCloud: стриминг в разработке">
             <svg><use href="#i-cloud"/></svg><span>SoundCloud</span>
           </button>
         </div>
@@ -142,7 +142,7 @@
       <ol class="track-list" id="track-list"></ol>
       <div class="no-results" id="no-results" hidden>
         <p>Ничего не найдено в очереди</p>
-        <button class="button button-quiet" id="search-in-soundcloud" type="button">
+        <button class="button button-quiet" id="search-in-soundcloud" type="button" hidden disabled title="SoundCloud: стриминг в разработке">
           <svg><use href="#i-cloud"/></svg><span>Искать в SoundCloud</span><svg><use href="#i-arrow-right"/></svg>
         </button>
       </div>
@@ -214,7 +214,7 @@
       </div>
     </section>
 
-    <section class="soundcloud-panel" id="soundcloud-panel" aria-label="Поиск в SoundCloud">
+    <section class="soundcloud-panel" id="soundcloud-panel" aria-label="Поиск в SoundCloud" hidden inert>
       <header class="sc-header">
         <div class="sc-title-block">
           <div class="sc-heading-row">
@@ -356,7 +356,7 @@
   <nav class="mobile-view" aria-label="Раздел плеера">
     <button class="active" type="button" data-view="queue"><svg><use href="#i-queue"/></svg>Очередь</button>
     <button type="button" data-view="lyrics"><svg><use href="#i-lyrics"/></svg>Текст</button>
-    <button type="button" data-view="soundcloud"><svg><use href="#i-cloud"/></svg>SoundCloud</button>
+    <button type="button" data-view="soundcloud" disabled title="SoundCloud: стриминг в разработке"><svg><use href="#i-cloud"/></svg>SoundCloud</button>
   </nav>
 
   <footer class="playerbar">
@@ -415,7 +415,7 @@
       </div>
     </div>
 
-    <div id="sc-streambar" hidden>
+    <div id="sc-streambar" hidden inert>
       <button type="button" id="sc-return-player" class="mini-track" title="К плееру SoundCloud">
         <span class="mini-cover"><svg><use href="#i-cloud"/></svg></span>
         <span class="mini-copy"><span class="mini-title" id="sc-stream-title"></span><span class="mini-artist" id="sc-stream-artist"></span></span>

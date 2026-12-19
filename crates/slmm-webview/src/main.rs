@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-mod soundcloud;
-use tauri::Manager;
+// SoundCloud backend intentionally not compiled while streaming is in development.
+// Keep soundcloud.rs isolated for future work; no native command is registered.
 
 #[tauri::command]
 fn save_lyrics(window: tauri::WebviewWindow, path: String, contents: String) -> Result<(), String> {
@@ -18,17 +18,7 @@ fn write_lyrics(path: String, contents: String) -> Result<(), String> {
 fn main() {
     if let Err(error) = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                if let Some(view) = window.get_webview_window("soundcloud") {
-                    let _ = view.destroy();
-                }
-            }
-        })
-        .invoke_handler(tauri::generate_handler![
-            save_lyrics,
-            soundcloud::open_soundcloud
-        ])
+        .invoke_handler(tauri::generate_handler![save_lyrics])
         .run(tauri::generate_context!())
     {
         eprintln!("slmr web failed: {error}");

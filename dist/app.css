@@ -1199,3 +1199,6 @@ body.is-playing .track-item.active .track-number { animation: playing-pulse 1s e
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; transition: none !important; }
 }
+
+/* Dormant SoundCloud surfaces must stay hidden at every responsive breakpoint. */
+:is(#soundcloud-panel, #sc-saved, #sc-streambar, #empty-soundcloud, #search-in-soundcloud)[hidden] { display: none !important; }
