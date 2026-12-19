@@ -12,6 +12,8 @@
   const $ = (selector) => document.querySelector(selector);
   const audio = $("#audio");
   const elements = {
+    appearance: $("#appearance"), appearanceToggle: $("#appearance-toggle"), motion: $("#motion"),
+    vizPosition: $(".viz-position"), vizPreview: $("#viz-preview"),
     addFiles: $("#add-files"), addFolder: $("#add-folder"), addLyrics: $("#add-lyrics"),
     clearQueue: $("#clear-queue"), clearSearch: $("#clear-search"), currentTime: $("#current-time"),
     downloadLyrics: $("#download-lyrics"), dropOverlay: $("#drop-overlay"), duration: $("#duration"),
@@ -83,9 +85,17 @@
     }
   }
 
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const palettes = [...elements.appearance.querySelectorAll("[data-palette]")];
+  const sizes = [...elements.appearance.querySelectorAll("[data-size]")];
+  let signalColor;
+  let trackMotion;
   const preferences = readPreferences();
   const savedFx = preferences.fx && typeof preferences.fx === "object" ? preferences.fx : {};
   const state = {
+    palette: palettes.some(button => button.dataset.palette === preferences.palette) ? preferences.palette : "mono",
+    lyricSize: sizes.some(button => button.dataset.size === preferences.lyricSize) ? preferences.lyricSize : "normal",
+    animations: preferences.animations !== false,
     tracks: [],
     trackKeys: new Set(),
     tracksById: new Map(),
@@ -125,6 +135,9 @@
   function savePreferences() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        palette: state.palette,
+        lyricSize: state.lyricSize,
+        animations: state.animations,
         volume: audio.volume,
         shuffle: state.shuffle,
         repeat: state.repeat,
@@ -161,7 +174,7 @@
     input.style.setProperty("--range-progress", `${percent}%`);
   }
 
-  /* ---- Web Audio FX Engine & Live Monochrome Visualizer ---- */
+  /* ---- Web Audio FX Engine & Live Visualizer ---- */
   const audioEngine = {
     initialized: false,
     failed: false,
@@ -368,7 +381,64 @@
   }
 
   function prefersReducedMotion() {
-    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    return !state.animations || reducedMotion.matches;
+  }
+
+  function applyAppearance() {
+    const root = document.documentElement;
+    root.dataset.palette = state.palette;
+    root.dataset.lyrics = state.lyricSize;
+    root.classList.toggle("still", !state.animations);
+    for (const button of palettes) {
+      button.setAttribute("aria-pressed", String(button.dataset.palette === state.palette));
+    }
+    for (const button of sizes) {
+      button.setAttribute("aria-pressed", String(button.dataset.size === state.lyricSize));
+    }
+    elements.motion.disabled = reducedMotion.matches;
+    elements.motion.textContent = reducedMotion.matches ? "Анимации отключены в системе" : "Анимации";
+    elements.motion.setAttribute("aria-checked", String(!prefersReducedMotion()));
+    if (prefersReducedMotion()) trackMotion?.cancel();
+    const styles = getComputedStyle(root);
+    signalColor = styles.getPropertyValue("--accent").trim();
+    $('meta[name="theme-color"]').content = styles.getPropertyValue("--bg").trim();
+    startVisualizerLoop();
+    centerActiveLyric();
+  }
+
+  function setAppearanceOpen(open, restoreFocus = false) {
+    elements.appearance.hidden = !open;
+    elements.appearanceToggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      setFxOpen(false);
+      palettes.find(button => button.dataset.palette === state.palette).focus();
+    } else if (restoreFocus) {
+      elements.appearanceToggle.focus();
+    }
+  }
+
+  function bindAppearance() {
+    const { appearance, appearanceToggle, motion } = elements;
+    appearanceToggle.addEventListener("click", () => setAppearanceOpen(appearance.hidden));
+    $("#appearance-close").addEventListener("click", () => setAppearanceOpen(false, true));
+    appearance.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      if (button === motion) state.animations = !state.animations;
+      else if (button?.dataset.palette) state.palette = button.dataset.palette;
+      else if (button?.dataset.size) state.lyricSize = button.dataset.size;
+      else return;
+      applyAppearance();
+      savePreferences();
+    });
+    function dismiss(event) {
+      if (!appearance.hidden && !appearance.contains(event.target) && !appearanceToggle.contains(event.target)) {
+        setAppearanceOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    reducedMotion.addEventListener("change", applyAppearance);
+    applyAppearance();
   }
 
   function resizeVisualizer() {
@@ -388,8 +458,11 @@
 
   function setVisualizerMode(mode) {
     state.visualizerMode = ["bars", "wave", "off"].includes(mode) ? mode : "bars";
+    elements.vizPreview.hidden = true;
+    updateVisualizerPosition(currentTrack(), audio.currentTime);
     elements.visualizerStrip.dataset.viz = state.visualizerMode;
     document.querySelectorAll("[data-viz-mode]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.vizMode === state.visualizerMode));
       button.classList.toggle("active", button.dataset.vizMode === state.visualizerMode);
     });
     savePreferences();
@@ -416,7 +489,7 @@
     ctx.clearRect(0, 0, width, height);
 
     if (state.visualizerMode === "bars") {
-      const barCount = Math.min(cinema ? 64 : 48, audioEngine.peaks.length);
+      const barCount = Math.min(cinema ? 64 : 48, Math.max(1, Math.floor(width / 4)), audioEngine.peaks.length);
       const gap = Math.max(2, Math.round(width * 0.004));
       const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
       const baseline = cinema ? Math.round(height * 0.7) : height - 3;
@@ -425,7 +498,8 @@
         audioEngine.analyser.getByteFrequencyData(audioEngine.freqData);
       }
 
-      ctx.fillStyle = "rgba(255,255,255,0.09)";
+      ctx.fillStyle = signalColor;
+      ctx.globalAlpha = 0.12;
       ctx.fillRect(0, baseline, width, 1);
 
       const now = performance.now() / 1000;
@@ -451,19 +525,18 @@
         const x = Math.round(index * (barWidth + gap));
         const y = baseline - barH;
 
-        const shade = Math.round(140 + level * 110);
-        ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+        ctx.globalAlpha = 0.55 + level * 0.45;
         ctx.fillRect(x, y, Math.max(2, Math.floor(barWidth)), barH);
 
         if (playing && !reduced && peak > 0.07) {
           const peakY = Math.max(1, baseline - Math.round(peak * maxBarH) - 3);
-          ctx.fillStyle = "rgba(243,243,243,0.85)";
+          ctx.globalAlpha = 0.85;
           ctx.fillRect(x, peakY, Math.max(2, Math.floor(barWidth)), 2);
         }
 
         if (cinema) {
           const mirrorH = Math.max(1, Math.round(barH * 0.32));
-          ctx.fillStyle = "rgba(243,243,243,0.16)";
+          ctx.globalAlpha = 0.16;
           ctx.fillRect(x, baseline + 2, Math.max(2, Math.floor(barWidth)), mirrorH);
         }
       }
@@ -472,7 +545,8 @@
 
     /* Wave / Oscilloscope mode */
     const midY = height / 2;
-    ctx.strokeStyle = "rgba(255,255,255,0.12)";
+    ctx.strokeStyle = signalColor;
+    ctx.globalAlpha = 0.35;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, midY);
@@ -488,8 +562,8 @@
       }
       const avgEnergy = energy / samples.length;
 
-      const drawRibbon = (strokeStyle, lineWidth, scaleY) => {
-        ctx.strokeStyle = strokeStyle;
+      const drawRibbon = (opacity, lineWidth, scaleY) => {
+        ctx.globalAlpha = opacity;
         ctx.lineWidth = lineWidth;
         ctx.beginPath();
         const step = width / (samples.length - 1);
@@ -505,8 +579,8 @@
         }
         ctx.stroke();
       };
-      drawRibbon("rgba(255,255,255,0.22)", 3.5, 1.04);
-      drawRibbon("rgba(243,243,243,0.94)", 1.6, 1);
+      drawRibbon(0.22, 3.5, 1.04);
+      drawRibbon(0.94, 1.6, 1);
     }
   }
 
@@ -930,6 +1004,13 @@
     applyPlaybackRate();
     audio.load();
     renderCurrent();
+    trackMotion?.cancel();
+    if (!prefersReducedMotion()) {
+      trackMotion = $(".now-copy").animate([
+        { opacity: 0.3, transform: "translateY(6px)" },
+        { opacity: 1, transform: "none" },
+      ], { duration: 220, easing: "ease-out" });
+    }
     updateMediaSession(track);
     if (switchMobileView && shouldPlay) setMobileView("lyrics");
     if (shouldPlay) await playAudio();
@@ -1236,7 +1317,7 @@
     const delta = rowRect.top + rowRect.height / 2 - containerRect.top - containerRect.height / 2;
     const maximum = Math.max(0, container.scrollHeight - container.clientHeight);
     const top = Math.max(0, Math.min(maximum, container.scrollTop + delta));
-    container.scrollTo({ top, behavior });
+    container.scrollTo({ top, behavior: prefersReducedMotion() ? "instant" : behavior });
   }
 
   function centerActiveLyric() {
@@ -1309,6 +1390,24 @@
   }
 
   /* ---- Progress, Volume, Media Session, Mobile Views ---- */
+  function updateVisualizerPosition(track, current) {
+    const canvas = elements.visualizerCanvas;
+    const canSeek = Boolean(track) && Number.isFinite(audio.duration) && audio.duration > 0;
+    const position = elements.vizPosition;
+    if (position.hidden !== !canSeek) {
+      position.hidden = !canSeek;
+      canvas.setAttribute("aria-disabled", String(!canSeek));
+      canvas.tabIndex = canSeek ? 0 : -1;
+      if (!canSeek) elements.vizPreview.hidden = true;
+    }
+    const percentage = canSeek ? Math.min(100, current / audio.duration * 100) : 0;
+    if (canSeek && state.visualizerMode !== "off") position.style.left = `${percentage}%`;
+    const percentLabel = String(Math.round(percentage));
+    if (canvas.getAttribute("aria-valuenow") !== percentLabel) {
+      canvas.setAttribute("aria-valuenow", percentLabel);
+    }
+  }
+
   function updateProgress() {
     const track = currentTrack();
     const duration = Number.isFinite(audio.duration) ? audio.duration : track?.duration;
@@ -1317,6 +1416,7 @@
     elements.duration.textContent = formatTime(duration);
     elements.seek.disabled = !track || !Number.isFinite(duration);
     if (!state.seeking) elements.seek.value = duration ? String(Math.round(current / duration * 1000)) : "0";
+    updateVisualizerPosition(track, current);
     setRangeProgress(elements.seek, duration ? current / duration : 0);
     updateLyrics();
   }
@@ -2077,6 +2177,54 @@
     return files.flat();
   }
 
+  function bindVisualizerSeek() {
+    const { visualizerCanvas: canvas, vizPreview: preview } = elements;
+    let drag = null;
+    function point(event) {
+      const track = currentTrack();
+      if (!event.isPrimary || !track || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width) return;
+      const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
+      const time = x / rect.width * audio.duration;
+      const lines = track.lyrics?.synced ? track.lyrics.lines : null;
+      const lyric = lines?.[activeLyricIndex(lines, time * 1000, lyricOffset(track))]?.text;
+      preview.textContent = lyric ? `${formatTime(time)} · ${lyric}` : formatTime(time);
+      preview.hidden = false;
+      const half = preview.offsetWidth / 2;
+      preview.style.left = `${Math.max(half, Math.min(rect.width - half, x))}px`;
+      if (drag?.pointer === event.pointerId && drag.track === track) {
+        audio.currentTime = time;
+        updateProgress();
+      }
+    }
+    canvas.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0 || elements.vizPosition.hidden) return;
+      canvas.setPointerCapture(event.pointerId);
+      drag = { pointer: event.pointerId, track: currentTrack() };
+      point(event);
+    });
+    canvas.addEventListener("pointermove", point);
+    canvas.addEventListener("pointerleave", () => { preview.hidden = true; });
+    canvas.addEventListener("lostpointercapture", (event) => {
+      if (drag?.pointer === event.pointerId) {
+        drag = null;
+        preview.hidden = true;
+      }
+    });
+    audio.addEventListener("emptied", () => {
+      drag = null;
+      preview.hidden = true;
+    });
+    canvas.addEventListener("keydown", (event) => {
+      // Left/right, Home and End already belong to the player's global shortcuts.
+      if (!["ArrowUp", "ArrowDown"].includes(event.code)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      seekBy(event.code === "ArrowUp" ? 5 : -5);
+    });
+  }
+
   function updateSeekPreview(event) {
     if (!Number.isFinite(audio.duration)) {
       elements.seekPreview.hidden = true;
@@ -2448,6 +2596,13 @@
 
     document.addEventListener("keydown", (event) => {
       const target = event.target;
+      if (!elements.appearance.hidden) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setAppearanceOpen(false, true);
+        }
+        return;
+      }
       const editing = target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
       if (editing) {
         if (event.key === "Escape") {
@@ -2588,6 +2743,8 @@
   applyPlaybackRate();
   audio.loop = state.repeat === "one";
   updateVolumeUI();
+  bindAppearance();
+  bindVisualizerSeek();
   bindEvents();
   bindWindowControls();
   bindMediaSession();

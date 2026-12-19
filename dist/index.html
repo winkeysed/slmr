@@ -11,6 +11,12 @@
 </head>
 <body class="launching" data-mobile-view="queue" data-stage="lyrics">
   <svg class="sprite" aria-hidden="true">
+    <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></symbol>
+    <symbol id="i-preview" viewBox="0 0 96 32">
+      <circle cx="13" cy="16" r="11" fill="currentColor" stroke="none"/>
+      <path d="M11 11.5v9l7-4.5Z" fill="var(--accent-text)" stroke="none"/>
+      <path d="M34 14v4m5-8v12m5-16v20m5-14v8m5-7v6m5-10v14m5-19v24m5-20v16m5-11v6m5-9v12m5-14v16m5-12v8m5-6v4" stroke-width="2.8"/>
+    </symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5h6l2-2h9v13h-17z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.5 15.5 4 4"/></symbol>
@@ -74,6 +80,9 @@
 
     <div class="topbar-right">
       <div class="top-actions">
+        <button class="button button-quiet" id="appearance-toggle" type="button" aria-label="Оформление" title="Оформление" aria-expanded="false" aria-haspopup="dialog" aria-controls="appearance">
+          <svg><use href="#i-theme"/></svg><span>Тема</span>
+        </button>
         <button class="button button-quiet" id="add-folder" type="button" title="Выбрать папку с музыкой и текстами">
           <svg><use href="#i-folder"/></svg><span>Папка</span>
         </button>
@@ -88,6 +97,36 @@
       </div>
     </div>
   </header>
+
+  <section class="appearance" id="appearance" role="dialog" aria-labelledby="appearance-title" hidden>
+    <header>
+      <h2 id="appearance-title">Оформление</h2>
+      <button class="icon-button" id="appearance-close" type="button" aria-label="Закрыть оформление"><svg><use href="#i-x"/></svg></button>
+    </header>
+    <div class="themes" role="group" aria-label="Цветовая тема">
+      <button type="button" data-palette="mono" aria-pressed="false">
+        <svg aria-hidden="true" viewBox="0 0 96 32"><use href="#i-preview"/></svg>Моно
+      </button>
+      <button type="button" data-palette="paper" aria-pressed="false">
+        <svg aria-hidden="true" viewBox="0 0 96 32"><use href="#i-preview"/></svg>Бумага
+      </button>
+      <button type="button" data-palette="mint" aria-pressed="false">
+        <svg aria-hidden="true" viewBox="0 0 96 32"><use href="#i-preview"/></svg>Мята
+      </button>
+      <button type="button" data-palette="sunset" aria-pressed="false">
+        <svg aria-hidden="true" viewBox="0 0 96 32"><use href="#i-preview"/></svg>Закат
+      </button>
+    </div>
+    <div class="appearance-row">
+      <span>Размер текста песни</span>
+      <div class="sizes" role="group" aria-label="Размер текста песни">
+        <button type="button" data-size="small" aria-label="Мелкий">А</button>
+        <button type="button" data-size="normal" aria-label="Обычный">А</button>
+        <button type="button" data-size="large" aria-label="Крупный">А</button>
+      </div>
+    </div>
+    <button class="appearance-row" id="motion" type="button" role="switch" aria-checked="true">Анимации</button>
+  </section>
 
   <svg class="launch-mark" viewBox="0 0 64 64" aria-hidden="true">
     <use href="#brand-tile"/>
@@ -180,7 +219,11 @@
       </header>
 
       <div class="visualizer-strip" id="visualizer-strip" data-viz="bars">
-        <canvas class="visualizer-canvas" id="visualizer-canvas" aria-hidden="true"></canvas>
+        <div class="viz-seek">
+          <canvas class="visualizer-canvas" id="visualizer-canvas" aria-disabled="true" aria-label="Перемотка по визуализатору" role="slider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></canvas>
+          <div class="viz-position" aria-hidden="true" hidden></div>
+          <div class="seek-preview" id="viz-preview" aria-hidden="true" hidden></div>
+        </div>
         <div class="visualizer-controls" role="group" aria-label="Режим визуализатора">
           <button class="viz-pill active" type="button" data-viz-mode="bars" title="Спектр частот">
             <svg><use href="#i-bars"/></svg><span>Спектр</span>
