@@ -534,23 +534,6 @@ kbd { padding: 0 4px; color: var(--faint); font: 11px var(--font); }
 .visualizer-canvas[aria-disabled="false"] { cursor: pointer; touch-action: none; }
 .visualizer-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .visualizer-strip[data-viz="off"] .viz-seek { display: none; }
-.viz-position {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 2px;
-  background: var(--accent);
-  pointer-events: none;
-}
-.viz-position::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: -2px;
-  width: 6px;
-  height: 6px;
-  background: inherit;
-  border-radius: 50%;
-}
 #viz-preview {
   bottom: calc(100% + 3px);
   max-width: 100%;

@@ -1,0 +1,9 @@
+# Rust build output
+/target/
+/release/
+
+# Local test artifacts
+/artifacts/
+
+# Qualia execution logs
+/.bg-logs/

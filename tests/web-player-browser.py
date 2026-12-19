@@ -262,6 +262,7 @@ def check_appearance_and_seek(browser, errors) -> None:
 
     for mode in ("bars", "wave"):
         page.locator(f"[data-viz-mode={mode}]").click()
+        assert page.locator(".viz-position").count() == 0
         box = canvas.bounding_box()
         x, width, y = box["x"], box["width"], box["y"] + box["height"] / 2
         page.mouse.move(x + width * 0.51, y)

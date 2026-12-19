@@ -13,7 +13,7 @@
   const audio = $("#audio");
   const elements = {
     appearance: $("#appearance"), appearanceToggle: $("#appearance-toggle"), motion: $("#motion"),
-    vizPosition: $(".viz-position"), vizPreview: $("#viz-preview"),
+    vizPreview: $("#viz-preview"),
     addFiles: $("#add-files"), addFolder: $("#add-folder"), addLyrics: $("#add-lyrics"),
     clearQueue: $("#clear-queue"), clearSearch: $("#clear-search"), currentTime: $("#current-time"),
     downloadLyrics: $("#download-lyrics"), dropOverlay: $("#drop-overlay"), duration: $("#duration"),
@@ -1393,15 +1393,13 @@
   function updateVisualizerPosition(track, current) {
     const canvas = elements.visualizerCanvas;
     const canSeek = Boolean(track) && Number.isFinite(audio.duration) && audio.duration > 0;
-    const position = elements.vizPosition;
-    if (position.hidden !== !canSeek) {
-      position.hidden = !canSeek;
-      canvas.setAttribute("aria-disabled", String(!canSeek));
+    const disabled = String(!canSeek);
+    if (canvas.getAttribute("aria-disabled") !== disabled) {
+      canvas.setAttribute("aria-disabled", disabled);
       canvas.tabIndex = canSeek ? 0 : -1;
       if (!canSeek) elements.vizPreview.hidden = true;
     }
     const percentage = canSeek ? Math.min(100, current / audio.duration * 100) : 0;
-    if (canSeek && state.visualizerMode !== "off") position.style.left = `${percentage}%`;
     const percentLabel = String(Math.round(percentage));
     if (canvas.getAttribute("aria-valuenow") !== percentLabel) {
       canvas.setAttribute("aria-valuenow", percentLabel);
@@ -2199,7 +2197,7 @@
       }
     }
     canvas.addEventListener("pointerdown", (event) => {
-      if (!event.isPrimary || event.button !== 0 || elements.vizPosition.hidden) return;
+      if (!event.isPrimary || event.button !== 0 || canvas.getAttribute("aria-disabled") !== "false") return;
       canvas.setPointerCapture(event.pointerId);
       drag = { pointer: event.pointerId, track: currentTrack() };
       point(event);
