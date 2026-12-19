@@ -1,7 +1,7 @@
 # Релиз slmr: тесты -> сборка Windows x64 -> ZIP -> GitHub Release.
 #
 # Куда положить: .github/workflows/release.yml
-# Как запустить: Actions -> Release -> Run workflow, ветка main, версия (например v1.1.0).
+# Как запустить: Actions -> Release -> Run workflow, ветка main, версия (например v1.1.1).
 #
 # Порядок и гарантии:
 #   1. prepare  — запуск только из main, версия вида vX.Y.Z, такого тега и релиза ещё нет.
@@ -21,9 +21,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Версия релиза, например v1.1.0 (должна совпадать с version в Cargo.toml)"
+        description: "Версия релиза, например v1.1.1 (должна совпадать с version в Cargo.toml)"
         required: true
-        default: "v1.1.0"
+        default: "v1.1.1"
         type: string
 
 # По умолчанию у всех задач только чтение. Право записи есть только у publish.
@@ -189,7 +189,7 @@ jobs:
       - name: Версия совпадает с Cargo.toml и tauri.conf.json
         run: |
           $ErrorActionPreference = 'Stop'
-          $expected = $env:VERSION.Substring(1)   # v1.1.0 -> 1.1.0
+          $expected = $env:VERSION.Substring(1)   # v1.1.1 -> 1.1.1
           $json = cargo metadata --format-version 1 --no-deps --locked
           if ($LASTEXITCODE -ne 0) { throw "cargo metadata завершился с кодом $LASTEXITCODE" }
           $pkg = ($json | ConvertFrom-Json).packages | Where-Object { $_.name -eq 'slmm-webview' }
