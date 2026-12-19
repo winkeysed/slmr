@@ -228,6 +228,110 @@ def check_remembered_directory(browser, errors) -> None:
     print("PASS: unsupported browsers retain the directory input")
 
 
+def check_appearance_and_seek(browser, errors) -> None:
+    page = browser.new_page(viewport={"width": 1200, "height": 800})
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+    page.goto((ROOT / "dist" / "index.html").as_uri())
+    canvas = page.locator("#visualizer-canvas")
+    audio = page.locator("#audio")
+    panel = page.locator("#appearance")
+    toggle = page.locator("#appearance-toggle")
+    page.wait_for_function("!document.body.classList.contains('launching')")
+    canvas.click(force=True)  # Deliberately click the disabled surface.
+    assert canvas.get_attribute("aria-disabled") == "true"
+    assert audio.evaluate("a => a.paused && !a.currentSrc")
+    page.locator("#file-input").set_input_files([
+        {"name": "Test.wav", "mimeType": "audio/wav", "buffer": wav_seconds(40)},
+        {"name": "Test.lrc", "mimeType": "text/plain", "buffer": b"[00:00.00]Intro\n[00:20.00]Verse"},
+        {"name": "Next.wav", "mimeType": "audio/wav", "buffer": wav_seconds(40)},
+    ])
+    page.wait_for_function("document.querySelector('#audio').duration === 40")
+    page.evaluate("""() => {
+      window.plays = 0;
+      document.querySelector('#audio').addEventListener('play', () => window.plays++);
+    }""")
+
+    def assert_time(seconds):
+        page.wait_for_function(
+            """seconds => {
+              const a = document.querySelector('#audio');
+              return !a.seeking && Math.abs(a.currentTime - seconds) < 0.1;
+            }""", arg=seconds)
+        assert audio.evaluate("a => a.paused && !window.plays")
+
+    for mode in ("bars", "wave"):
+        page.locator(f"[data-viz-mode={mode}]").click()
+        box = canvas.bounding_box()
+        x, width, y = box["x"], box["width"], box["y"] + box["height"] / 2
+        page.mouse.move(x + width * 0.51, y)
+        assert "Verse" in page.locator("#viz-preview").inner_text()
+        page.locator("#offset-up-big").click()
+        page.mouse.move(x + width * 0.51, y)
+        assert "Intro" in page.locator("#viz-preview").inner_text()
+        page.locator("#offset-reset").click()
+        page.mouse.click(x + width / 4, y)
+        assert_time(10)
+        canvas.focus()
+        page.keyboard.press("ArrowRight")
+        assert_time(15)
+        for end, expected in [(x + width + 5, 40), (x - 5, 0)]:
+            page.mouse.move(x + width / 2, y)
+            page.mouse.down()
+            page.mouse.move(end, y, steps=5)
+            assert_time(expected)
+            page.mouse.up()
+            page.mouse.move(x + width / 2, y)
+            assert_time(expected)
+    print("PASS: canvas seek, pointer capture, keyboard, LRC preview with offset, no autoplay")
+
+    page.locator("#play").click()
+    page.wait_for_function("window.plays === 1")
+    toggle.click()
+    assert panel.locator("[data-palette=mono]").get_attribute("aria-pressed") == "true"
+    colors = set()
+    for key in ("mono", "paper", "sunset", "mint"):
+        panel.locator(f"[data-palette={key}]").click()
+        assert page.locator("html").get_attribute("data-palette") == key
+        colors.add(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent')"))
+    assert len(colors) == 4
+    size = "el => parseFloat(getComputedStyle(el).fontSize)"
+    row = page.locator(".lyric-line.active")
+    initial = row.evaluate(size)
+    panel.locator("[data-size=small]").click()
+    assert row.evaluate(size) < initial
+    panel.locator("[data-size=large]").click()
+    assert row.evaluate(size) > initial
+    wait_for_active_lyric_centered(page)
+    assert audio.evaluate("a => !a.paused && window.plays === 1")
+    page.keyboard.press("Escape")
+    assert panel.is_hidden() and toggle.evaluate("el => document.activeElement === el")
+    page.locator("#next").click()
+    assert page.evaluate("document.querySelector('.now-copy').getAnimations().length > 0")
+    toggle.click()
+    page.locator("#motion").click()
+    assert page.evaluate("document.getAnimations().length === 0")
+    page.reload()
+    assert page.locator(".launch-mark").is_hidden()
+    assert page.locator("html").get_attribute("data-palette") == "mint"
+    assert page.locator("html").get_attribute("data-lyrics") == "large"
+    page.set_viewport_size({"width": 320, "height": 640})
+    toggle.click()
+    assert panel.evaluate("p => p.getBoundingClientRect().left >= 0 && p.scrollWidth <= p.clientWidth")
+    motion = page.locator("#motion")
+    assert motion.get_attribute("aria-checked") == "false"
+    motion.click()
+    page.emulate_media(reduced_motion="reduce")
+    page.wait_for_function("document.querySelector('#motion').disabled")
+    assert motion.get_attribute("aria-checked") == "false"
+    page.emulate_media(reduced_motion="no-preference")
+    page.wait_for_function("document.querySelector('#motion').getAttribute('aria-checked') === 'true'")
+    page.mouse.click(10, 450)
+    assert panel.is_hidden()
+    page.close()
+    print("PASS: four themes, uninterrupted playback, lyric sizes, motion controls and persistence")
+
+
 def main() -> None:
     errors: list[str] = []
     with sync_playwright() as playwright:
@@ -457,6 +561,7 @@ def main() -> None:
         chrome_page.close()
         print("PASS: custom titlebar, rounded corners and native LRC save payload")
 
+        check_appearance_and_seek(browser, errors)
         check_remembered_directory(browser, errors)
         browser.close()
 
