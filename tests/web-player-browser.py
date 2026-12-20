@@ -557,8 +557,6 @@ def main() -> None:
         assert invoke_call[2]["path"].endswith(f"{FIRST_SONG} ({FIRST_ARTIST}).lrc")
         assert invoke_call[2]["contents"] == lrc.decode("utf-8")
         chrome_page.screenshot(path=ARTIFACTS / "slmr-web-custom-chrome.png", full_page=True)
-        assert not chrome_page.evaluate("Object.keys(window.__listeners).some(key => key.startsWith('soundcloud-'))")
-        assert chrome_page.locator("#tab-soundcloud").is_disabled()
         chrome_page.close()
         print("PASS: custom titlebar, rounded corners and native LRC save payload")
 

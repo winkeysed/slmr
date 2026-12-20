@@ -1,4 +1,4 @@
-/* Чистая логика веб-плеера: имена треков, LRC, форматирование и SoundCloud. */
+/* Чистая логика локального плеера: имена треков, LRC и форматирование. */
 (function attachCore(root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -144,172 +144,15 @@
     return formatTime(totalSeconds);
   }
 
-  function formatCompactCount(count) {
-    if (!Number.isFinite(count) || count < 0) return "0";
-    if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-    if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
-    return String(Math.round(count));
-  }
-
-  function humanizeSlug(slug) {
-    return String(slug || "")
-      .replace(/[-_]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .replace(/(^|\s)\S/g, (letter) => letter.toUpperCase());
-  }
-
-  function parseSoundCloudUrl(input) {
-    const raw = String(input || "").trim();
-    if (!raw) return null;
-    const candidate = /^(?:https?:\/\/)?(?:(?:www|m|on)\.)?soundcloud\.com\//i.test(raw)
-      ? (/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
-      : null;
-    if (!candidate) return null;
-
-    let parsed;
-    try {
-      parsed = new URL(candidate);
-    } catch {
-      return null;
-    }
-
-    const host = parsed.hostname.toLowerCase();
-    const segments = parsed.pathname.split("/").filter(Boolean).map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch {
-        return segment;
-      }
-    });
-    if (!segments.length || segments.some((part) => !/^[a-z0-9_-]+$/i.test(part))) return null;
-    if (segments.length > (segments[1] === "sets" ? 3 : 2)) return null;
-
-    if (host === "on.soundcloud.com") {
-      return {
-        kind: "shortlink",
-        artistSlug: "",
-        slug: segments[0],
-        artistGuess: "SoundCloud",
-        titleGuess: `Короткая ссылка (${segments[0]})`,
-        normalizedUrl: `https://on.soundcloud.com/${segments[0]}`,
-      };
-    }
-
-    const reserved = new Set(["discover", "stream", "search", "you", "charts", "upload", "stations", "feed"]);
-    if (reserved.has(segments[0].toLowerCase())) return null;
-
-    const artistSlug = segments[0];
-    const artistGuess = humanizeSlug(artistSlug);
-
-    if (segments.length === 1) {
-      return {
-        kind: "artist",
-        artistSlug,
-        slug: artistSlug,
-        artistGuess,
-        titleGuess: artistGuess,
-        normalizedUrl: `https://soundcloud.com/${artistSlug}`,
-      };
-    }
-
-    if (segments[1].toLowerCase() === "sets" && segments[2]) {
-      return {
-        kind: "playlist",
-        artistSlug,
-        slug: segments[2],
-        artistGuess,
-        titleGuess: humanizeSlug(segments[2]),
-        normalizedUrl: `https://soundcloud.com/${artistSlug}/sets/${segments[2]}`,
-      };
-    }
-
-    return {
-      kind: "track",
-      artistSlug,
-      slug: segments[1],
-      artistGuess,
-      titleGuess: humanizeSlug(segments[1]),
-      normalizedUrl: `https://soundcloud.com/${artistSlug}/${segments[1]}`,
-    };
-  }
-
-  function normalizeSoundCloudFilters(filters = {}) {
-    const kind = ["all", "tracks", "playlists", "artists"].includes(filters.kind) ? filters.kind : "all";
-    const sort = ["relevance", "popular", "recent"].includes(filters.sort) ? filters.sort : "relevance";
-    const duration = ["any", "short", "medium", "long"].includes(filters.duration) ? filters.duration : "any";
-    return { kind, sort, duration };
-  }
-
-  function hashSeed(text) {
-    let hash = 2166136261;
-    const source = String(text || "");
-    for (let index = 0; index < source.length; index += 1) {
-      hash ^= source.charCodeAt(index);
-      hash = Math.imul(hash, 16777619);
-    }
-    return hash >>> 0;
-  }
-
-  function buildWaveformBars(seedText, count = 28) {
-    let seed = hashSeed(seedText) || 1;
-    const bars = [];
-    for (let index = 0; index < count; index += 1) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      const envelope = 0.45 + 0.55 * Math.sin(((index + 0.5) / count) * Math.PI);
-      const value = 0.18 + ((seed % 1000) / 1000) * 0.82 * envelope;
-      bars.push(Number(value.toFixed(2)));
-    }
-    return bars;
-  }
-
-  function filterSoundCloudResults(items, rawFilters = {}) {
-    const filters = normalizeSoundCloudFilters(rawFilters);
-    const kindMap = { tracks: "track", playlists: "playlist", artists: "artist" };
-    const filtered = (Array.isArray(items) ? items : []).filter((item) => {
-      if (filters.kind !== "all" && item.kind !== kindMap[filters.kind]) return false;
-      if (filters.duration !== "any" && item.kind === "track") {
-        const seconds = Number(item.duration);
-        if (!Number.isFinite(seconds)) return false;
-        if (filters.duration === "short" && seconds >= 180) return false;
-        if (filters.duration === "medium" && (seconds < 180 || seconds > 600)) return false;
-        if (filters.duration === "long" && seconds <= 600) return false;
-      }
-      return true;
-    });
-
-    const sorted = filtered.slice();
-    if (filters.sort === "popular") {
-      sorted.sort((a, b) => (b.plays || 0) - (a.plays || 0));
-    } else if (filters.sort === "recent") {
-      sorted.sort((a, b) => (b.year || 0) - (a.year || 0));
-    }
-    return sorted;
-  }
-
-  function soundCloudSearchUrl(query, kind) {
-    const routes = { tracks: "/sounds", playlists: "/sets", artists: "/people" };
-    const filter = normalizeSoundCloudFilters({ kind }).kind;
-    const url = new URL(`https://soundcloud.com/search${routes[filter] || ""}`);
-    url.searchParams.set("q", query.trim());
-    return url.href;
-  }
-
   return {
     activeLyricIndex,
     baseName,
-    soundCloudSearchUrl,
-    buildWaveformBars,
     extension,
-    filterSoundCloudResults,
-    formatCompactCount,
     formatTime,
     formatTotalDuration,
     hasAudioExtension,
     nameStem,
-    normalizeSoundCloudFilters,
     parseLyrics,
-    parseSoundCloudUrl,
     pathStem,
     trackCountLabel,
     trackInfoFromPath,

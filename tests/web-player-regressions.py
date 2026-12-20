@@ -126,10 +126,7 @@ class PlayerRegressions(unittest.TestCase):
                 self.assertEqual(targets[0], "launch-mark")
                 self.assertCountEqual(targets[1:], ["topbar", "library", stage, "playerbar"])
                 self.assertTrue(self.page.locator(".launch-mark").is_hidden())
-                if width == 1200:
-                    self.assertTrue(self.page.locator("#tab-soundcloud").is_disabled())
-                    self.page.locator("#tab-lyrics").click()
-                else:
+                if width != 1200:
                     self.page.locator("[data-view=lyrics]").click()
                 self.assertTrue(self.page.locator("#lyrics-panel").is_visible())
                 self.assertEqual(self.page.locator("#lyrics-panel").evaluate("el => getComputedStyle(el).animationName"), "none")
@@ -242,10 +239,20 @@ class PlayerRegressions(unittest.TestCase):
         self.assertEqual(self.page.locator("#play-icon").get_attribute("href"), "#i-play")
         self.assertEqual(self.errors, [])
 
-    def test_soundcloud_is_disabled_even_with_legacy_configuration(self) -> None:
+    def test_import_skips_duplicate_content(self) -> None:
+        self.open_player()
+        track = {"name": "same.wav", "mimeType": "audio/wav", "buffer": wav_bytes()}
+        self.page.locator("#file-input").set_input_files(track)
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+        self.page.evaluate("document.querySelector('#toast').textContent = ''")
+        self.page.locator("#file-input").set_input_files(track)
+        self.page.wait_for_function("document.querySelector('#toast').textContent.length > 0")
+        self.assertEqual(self.page.locator(".track-item").count(), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_local_playback_ignores_legacy_streaming_configuration(self) -> None:
         import json
         settings = {"scEndpoint": "https://proxy.example.test/search", "scRecent": ["old query"]}
-        saved = [{"url": "https://soundcloud.com/forss/flickermood", "title": "Saved", "artist": "Artist"}]
         self.open_player("""
             window.__scCalls = [];
             window.__SLMR_SC_TAURI_ENABLED__ = true;
@@ -257,23 +264,9 @@ class PlayerRegressions(unittest.TestCase):
                 event: {listen: async (...args) => {window.__scCalls.push(args[0]);}},
             };
             localStorage.setItem('slmr-web-settings-v1', SETTINGS);
-            localStorage.setItem('slmr.soundcloud.saved.v1', SAVED);
-        """.replace("SETTINGS", json.dumps(json.dumps(settings))).replace("SAVED", json.dumps(json.dumps(saved))))
-        self.assertTrue(self.page.locator("#tab-soundcloud").is_disabled())
-        self.assertTrue(self.page.locator("#soundcloud-panel").is_hidden())
-        self.assertTrue(self.page.locator("#sc-saved").is_hidden())
-        self.assertTrue(self.page.locator("#sc-streambar").is_hidden())
-        self.page.locator("#library-empty").wait_for(state="visible")
-        self.assertTrue(self.page.evaluate("typeof window.slmrRegisterSoundCloudProvider === 'undefined'"))
-        for selector in ["#empty-soundcloud", "#search-in-soundcloud", "#tab-soundcloud", "[data-view=soundcloud]", "#sc-search-submit"]:
-            self.page.locator(selector).evaluate("el => el.dispatchEvent(new MouseEvent('click', {bubbles:true}))")
-        self.page.locator("#sc-search-form").evaluate("el => el.dispatchEvent(new Event('submit', {cancelable:true}))")
-        self.assertEqual(self.page.evaluate("window.__scCalls"), [])
+        """.replace("SETTINGS", json.dumps(json.dumps(settings))))
+        self.assertEqual(self.page.locator("#soundcloud-panel").count(), 0)
         self.assertEqual(self.page.locator("iframe").count(), 0)
-        for width in [1200, 390]:
-            self.page.set_viewport_size({"width": width, "height": 800})
-            self.assertTrue(self.page.locator("#soundcloud-panel").is_hidden())
-            self.assertTrue(self.page.locator("[data-view=soundcloud]").is_disabled())
         self.page.locator("#file-input").set_input_files([
             {"name": "Local (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
             {"name": "Next (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
@@ -284,8 +277,149 @@ class PlayerRegressions(unittest.TestCase):
         self.assertEqual(self.page.locator("#mini-title").inner_text(), "Next")
         self.page.locator("#play").click()
         self.assertEqual(self.page.evaluate("window.__scCalls"), [])
-        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('slmr.soundcloud.saved.v1'))"), saved)
-        self.assertEqual(self.page.evaluate("JSON.parse(localStorage.getItem('slmr-web-settings-v1')).scEndpoint"), settings["scEndpoint"])
+        self.assertEqual(self.errors, [])
+
+
+    def test_native_library_restores_and_saves_automatic_lyrics(self) -> None:
+        import base64
+        import json
+        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        files = {
+            "A.wav": wav_bytes(),
+            "A.lrc": b"[00:00.00]Sidecar",
+            "A.png": pixel,
+            "cover.png": pixel,
+            "B.wav": wav_bytes(),
+        }
+        encoded = {name: base64.b64encode(contents).decode() for name, contents in files.items()}
+        self.open_player("""
+            window.__nativeCalls = [];
+            window.__libraryWrites = [];
+            const FILES = PAYLOAD;
+            const bytes = path => Uint8Array.from(atob(FILES[path]), char => char.charCodeAt(0));
+            const entries = Object.keys(FILES).map(path => ({
+                path, name: path.split('/').pop(), size: 1, lastModified: 1,
+                kind: path.endsWith('.wav') ? 'audio' : path.endsWith('.lrc') ? 'lyrics' : 'image',
+            }));
+            window.fetch = async () => ({
+                ok: true,
+                json: async () => [{syncedLyrics: '[00:00.00]Downloaded'}],
+            });
+            window.__TAURI__ = {
+                core: {
+                    isTauri: () => true,
+                    invoke: async (command, args = {}) => {
+                        window.__nativeCalls.push({command, args});
+                        if (command === 'library_snapshot') return {root: 'managed', files: entries};
+                        if (command === 'library_read') return Array.from(bytes(args.path));
+                        if (command === 'library_write_lyrics') {
+                            window.__libraryWrites.push(args);
+                            const path = args.trackPath.replace(/[.][^.]+$/, args.synced ? '.lrc' : '.txt');
+                            return {path, name: path.split('/').pop(), size: 1, lastModified: 2, kind: 'lyrics'};
+                        }
+                        throw new Error(command);
+                    },
+                },
+                dialog: {open: async () => null},
+                event: {listen: async () => {}},
+            };
+        """.replace("PAYLOAD", json.dumps(encoded)))
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
+        self.page.wait_for_function("window.__libraryWrites.length === 1")
+        self.assertEqual(self.page.locator("#lyrics-lines").text_content(), "Sidecar")
+        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
+        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
+        write = self.page.evaluate("window.__libraryWrites[0]")
+        self.assertEqual(write["trackPath"], "B.wav")
+        self.assertTrue(write["synced"])
+        self.assertIn("Downloaded", write["contents"])
+        self.page.locator(".track-main").nth(1).click()
+        self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'B'")
+        self.assertEqual(self.page.locator("#lyrics-lines").text_content(), "Downloaded")
+        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
+        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
+        self.assertEqual(self.errors, [])
+
+    def test_native_dialog_drop_imports_and_lyrics_attachment(self) -> None:
+        import base64
+        import json
+        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        encoded = {
+            "audio": base64.b64encode(wav_bytes()).decode(),
+            "lyrics": base64.b64encode(b"[00:00.00]Attached").decode(),
+            "cover": base64.b64encode(pixel).decode(),
+        }
+        self.open_player("""
+            window.__entries = [];
+            window.__imports = [];
+            window.__nativeCalls = [];
+            const DATA = PAYLOAD;
+            const bytes = kind => Uint8Array.from(atob(DATA[kind]), char => char.charCodeAt(0));
+            const entry = path => ({
+                path, name: path.split('/').pop(), size: 1, lastModified: 1,
+                kind: path.endsWith('.wav') ? 'audio' : path.endsWith('.lrc') ? 'lyrics' : 'image',
+            });
+            window.fetch = async () => { throw new Error('offline'); };
+            window.__TAURI__ = {
+                core: {
+                    isTauri: () => true,
+                    invoke: async (command, args = {}) => {
+                        window.__nativeCalls.push({command, args});
+                        if (command === 'library_snapshot') return {root: 'managed', files: []};
+                        if (command === 'library_import') {
+                            window.__imports.push(args.paths);
+                            const source = args.paths[0];
+                            const path = source.includes('drop') ? 'drop/E.wav' : source.includes('Music') ? 'folder/D.wav' : 'C.wav';
+                            window.__entries.push(entry(path));
+                            return {root: 'managed', files: window.__entries};
+                        }
+                        if (command === 'library_read') return bytes(args.path.endsWith('.lrc') ? 'lyrics' : args.path.endsWith('.png') ? 'cover' : 'audio');
+                        if (command === 'library_attach_lyrics') return entry('C.lrc');
+                        if (command === 'library_attach_cover') return entry('C.png');
+                        throw new Error(command);
+                    },
+                },
+                dialog: {open: async options => {
+                    if (options.directory) return 'C:/Music';
+                    if (options.multiple === false && options.filters?.[0]?.extensions?.includes('png')) return 'C:/input/C.png';
+                    if (options.multiple === false) return 'C:/input/C.lrc';
+                    return ['C:/input/C.wav'];
+                }},
+                event: {listen: async (name, handler) => { window.__dropHandler = handler; }},
+            };
+        """.replace("PAYLOAD", json.dumps(encoded)))
+        self.page.locator("#add-files").click()
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+        self.page.locator("#add-folder").click()
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
+        self.page.evaluate("window.__dropHandler({payload: {paths: ['C:/drop/E.wav']}})")
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 3")
+        imports = self.page.evaluate("window.__imports")
+        self.assertEqual(imports, [["C:/input/C.wav"], ["C:/Music"], ["C:/drop/E.wav"]])
+        self.page.locator("#add-lyrics").click()
+        self.page.wait_for_function("document.querySelector('#lyrics-lines').textContent.includes('Attached')")
+        attach = self.page.evaluate("window.__nativeCalls.find(call => call.command === 'library_attach_lyrics')")
+        self.assertEqual(attach["args"], {"sourcePath": "C:/input/C.lrc", "trackPath": "C.wav"})
+        self.page.locator("#mini-cover-button").click()
+        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
+        cover = self.page.evaluate("window.__nativeCalls.find(call => call.command === 'library_attach_cover')")
+        self.assertEqual(cover["args"], {"sourcePath": "C:/input/C.png", "trackPath": "C.wav"})
+        self.assertEqual(self.errors, [])
+
+
+    def test_browser_cover_picker(self) -> None:
+        import base64
+        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        self.open_player()
+        self.page.locator("#file-input").set_input_files({
+            "name": "track.wav", "mimeType": "audio/wav", "buffer": wav_bytes(),
+        })
+        self.page.wait_for_selector(".track-item")
+        self.page.locator("#cover-input").set_input_files({
+            "name": "cover.png", "mimeType": "image/png", "buffer": pixel,
+        })
+        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
+        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
         self.assertEqual(self.errors, [])
 
 

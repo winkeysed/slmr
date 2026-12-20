@@ -1,11 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Управление собственной рамкой главного окна",
+  "description": "Main window controls and native library file selection",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "dialog:allow-save",
+    "dialog:allow-open",
     "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",

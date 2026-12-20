@@ -80,11 +80,9 @@ def main() -> None:
         assert page.locator("#library-panel").is_visible()
         print("PASS: fullscreen cinema mode and exit")
 
-        assert page.locator("#tab-soundcloud").is_disabled()
         page.set_viewport_size({"width": 390, "height": 844})
         page.locator("[data-view='lyrics']").click()
         assert page.locator("#lyrics-panel").is_visible()
-        assert page.locator("[data-view='soundcloud']").is_disabled()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.screenshot(path=ARTIFACTS / "slmr-web-local-mobile.png", full_page=True)
         browser.close()

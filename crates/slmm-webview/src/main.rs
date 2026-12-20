@@ -3,10 +3,15 @@
 // SoundCloud backend intentionally not compiled while streaming is in development.
 // Keep soundcloud.rs isolated for future work; no native command is registered.
 
+mod library;
+
 #[tauri::command]
 fn save_lyrics(window: tauri::WebviewWindow, path: String, contents: String) -> Result<(), String> {
     if window.label() != "main" {
-        return Err("Недоступно в этом окне".into());
+        return Err(
+            "\u{041d}\u{0435}\u{0434}\u{043e}\u{0441}\u{0442}\u{0443}\u{043f}\u{043d}\u{043e} \u{0432} \u{044d}\u{0442}\u{043e}\u{043c} \u{043e}\u{043a}\u{043d}\u{0435}"
+                .into(),
+        );
     }
     write_lyrics(path, contents)
 }
@@ -18,7 +23,15 @@ fn write_lyrics(path: String, contents: String) -> Result<(), String> {
 fn main() {
     if let Err(error) = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![save_lyrics])
+        .invoke_handler(tauri::generate_handler![
+            save_lyrics,
+            library::library_snapshot,
+            library::library_import,
+            library::library_read,
+            library::library_write_lyrics,
+            library::library_attach_lyrics,
+            library::library_attach_cover
+        ])
         .run(tauri::generate_context!())
     {
         eprintln!("slmr web failed: {error}");
@@ -45,13 +58,10 @@ mod tests {
     #[test]
     fn save_lyrics_writes_unicode_text() {
         let path = std::env::temp_dir().join(format!("slmr-lyrics-{}.lrc", std::process::id()));
-        write_lyrics(
-            path.to_string_lossy().into_owned(),
-            "[00:01.00]Тестовая строка\n".to_owned(),
-        )
-        .unwrap();
-        let contents = fs::read_to_string(&path).unwrap();
+        let contents = "[00:01.00]\u{0422}\u{0435}\u{0441}\u{0442}\u{043e}\u{0432}\u{0430}\u{044f} \u{0441}\u{0442}\u{0440}\u{043e}\u{043a}\u{0430}\n";
+        write_lyrics(path.to_string_lossy().into_owned(), contents.to_owned()).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
         fs::remove_file(path).unwrap();
-        assert_eq!(contents, "[00:01.00]Тестовая строка\n");
+        assert_eq!(written, contents);
     }
 }

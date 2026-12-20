@@ -3434,6 +3434,7 @@ dependencies = [
 name = "slmm-webview"
 version = "1.2.1"
 dependencies = [
+ "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
