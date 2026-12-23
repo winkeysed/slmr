@@ -218,7 +218,7 @@ impl Transport for ReqwestTransport {
                 self.runtime.block_on(response.chunk())
             } else {
                 self.runtime
-                    .block_on(tokio::time::timeout(timeout, response.chunk()))
+                    .block_on(async { tokio::time::timeout(timeout, response.chunk()).await })
                     .map_err(|_| {
                         TransportError::new(
                             HttpErrorKind::ReceiveTimeout,
@@ -473,5 +473,41 @@ mod tests {
         assert_eq!(transport.header("location").as_deref(), Some("/moved"));
         transport.close();
         server.join().expect("сервер завершился");
+    }
+
+    #[test]
+    fn transport_reads_body_with_read_timeout() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("порт открылся");
+        let address = listener.local_addr().expect("адрес известен");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("соединение принято");
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            );
+        });
+
+        let mut transport = ReqwestTransport::new().expect("клиент создаётся");
+        let request = HttpRequest {
+            url: format!("http://{address}/body"),
+            ..HttpRequest::default()
+        };
+        transport.open(&request).expect("запрос отправлен");
+        assert_eq!(transport.status(), 200);
+        let mut body = Vec::new();
+        let mut buffer = [0u8; 16];
+        loop {
+            let read = transport.read(&mut buffer).expect("тело прочитано");
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&buffer[..read]);
+        }
+        transport.close();
+        server.join().expect("сервер завершился");
+        assert_eq!(body, b"hello");
     }
 }

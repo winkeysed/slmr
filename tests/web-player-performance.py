@@ -92,6 +92,9 @@ def run_once(browser, app_dir: Path, tracks: int, secondary_repetitions: int) ->
     before = cdp_metrics(session)
     page.evaluate("window.__benchmarkStart = performance.now()")
     page.locator("#file-input").set_input_files(payloads)
+    if page.locator("#metadata-dialog").count():
+        page.locator("#metadata-dialog").wait_for(state="visible")
+        page.locator("#metadata-confirm").click()
     page.wait_for_function(
         """
         (expected) => {

@@ -3,6 +3,7 @@
 // SoundCloud backend intentionally not compiled while streaming is in development.
 // Keep soundcloud.rs isolated for future work; no native command is registered.
 
+mod covers;
 mod library;
 
 #[tauri::command]
@@ -23,14 +24,17 @@ fn write_lyrics(path: String, contents: String) -> Result<(), String> {
 fn main() {
     if let Err(error) = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(library::CoverState::default())
         .invoke_handler(tauri::generate_handler![
             save_lyrics,
             library::library_snapshot,
+            library::library_inspect,
             library::library_import,
             library::library_read,
             library::library_write_lyrics,
             library::library_attach_lyrics,
-            library::library_attach_cover
+            library::library_attach_cover,
+            library::library_fetch_cover
         ])
         .run(tauri::generate_context!())
     {

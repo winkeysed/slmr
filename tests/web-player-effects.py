@@ -36,6 +36,9 @@ def main() -> None:
             {"name": "Effect Two (Studio).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
             {"name": "Effect One (Studio).lrc", "mimeType": "text/plain", "buffer": b"[00:00.00]First line\n[00:01.00]Second line\n"},
         ])
+        page.locator("#metadata-dialog").wait_for(state="visible")
+        page.locator("#metadata-confirm").click()
+        page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
         page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
         page.wait_for_function("document.querySelector('#duration').textContent !== '--:--'")
         assert page.locator("#visualizer-strip").get_attribute("data-viz") == "bars"

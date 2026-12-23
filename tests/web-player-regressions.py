@@ -90,12 +90,21 @@ class PlayerRegressions(unittest.TestCase):
         self.page.goto(PLAYER_URL)
         self.page.wait_for_load_state("load")
 
+    def confirm_metadata(self) -> None:
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        self.page.locator("#metadata-confirm").click()
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+
+    def import_files(self, files) -> None:
+        self.page.locator("#file-input").set_input_files(files)
+        self.confirm_metadata()
+
     def import_placeholder_tracks(self, count: int = 2) -> None:
         files = [
             {"name": f"Track {index} (Test).wav", "mimeType": "audio/wav", "buffer": b"invalid"}
             for index in range(count)
         ]
-        self.page.locator("#file-input").set_input_files(files)
+        self.import_files(files)
         self.page.wait_for_function(f"document.querySelectorAll('.track-item').length === {count}")
         self.page.wait_for_function(f"window.__metadataProbes.length === {count}")
 
@@ -223,7 +232,7 @@ class PlayerRegressions(unittest.TestCase):
                 return nativePlay.call(this);
             };
         """)
-        self.page.locator("#file-input").set_input_files({
+        self.import_files({
             "name": "resume.wav",
             "mimeType": "audio/wav",
             "buffer": wav_bytes(),
@@ -242,10 +251,11 @@ class PlayerRegressions(unittest.TestCase):
     def test_import_skips_duplicate_content(self) -> None:
         self.open_player()
         track = {"name": "same.wav", "mimeType": "audio/wav", "buffer": wav_bytes()}
-        self.page.locator("#file-input").set_input_files(track)
+        self.import_files(track)
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
         self.page.evaluate("document.querySelector('#toast').textContent = ''")
         self.page.locator("#file-input").set_input_files(track)
+        self.confirm_metadata()
         self.page.wait_for_function("document.querySelector('#toast').textContent.length > 0")
         self.assertEqual(self.page.locator(".track-item").count(), 1)
         self.assertEqual(self.errors, [])
@@ -271,6 +281,7 @@ class PlayerRegressions(unittest.TestCase):
             {"name": "Local (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
             {"name": "Next (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
         ])
+        self.confirm_metadata()
         self.page.locator("#play").click()
         self.page.wait_for_function("!document.querySelector('#audio').paused")
         self.page.locator("#next").click()
@@ -279,6 +290,44 @@ class PlayerRegressions(unittest.TestCase):
         self.assertEqual(self.page.evaluate("window.__scCalls"), [])
         self.assertEqual(self.errors, [])
 
+    def test_browser_metadata_dialog_edits_and_cancels(self) -> None:
+        self.open_player()
+        self.assertEqual(self.page.locator("#add-lyrics").count(), 0)
+        self.assertEqual(self.page.locator("#download-lyrics").count(), 0)
+        self.assertEqual(self.page.locator("#find-lyrics").text_content().strip(), "Найти и скачать LRC")
+        self.page.locator("#file-input").set_input_files([
+            {"name": "First (Old).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+            {"name": "Second.wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+        ])
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        rows = self.page.locator(".metadata-row")
+        self.assertEqual(rows.count(), 2)
+        self.assertEqual(rows.nth(0).locator('[data-field="title"]').input_value(), "First")
+        self.assertEqual(rows.nth(0).locator('[data-field="artist"]').input_value(), "Old")
+        self.assertEqual(rows.nth(1).locator('[data-field="title"]').input_value(), "Second")
+        rows.nth(0).locator('[data-field="title"]').fill("Новое название")
+        rows.nth(0).locator('[data-field="artist"]').fill("Новый исполнитель")
+        self.page.locator("#metadata-confirm").click()
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
+        self.assertEqual(self.page.locator("#mini-title").inner_text(), "Новое название")
+        self.assertEqual(self.page.locator("#mini-artist").inner_text(), "Новый исполнитель")
+
+        self.page.locator("#file-input").set_input_files(
+            {"name": "Cancelled.wav", "mimeType": "audio/wav", "buffer": wav_bytes()}
+        )
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        self.page.locator("#metadata-cancel").click()
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+        self.assertEqual(self.page.locator(".track-item").count(), 2)
+
+        self.page.locator("#file-input").set_input_files(
+            {"name": "Escaped.wav", "mimeType": "audio/wav", "buffer": wav_bytes()}
+        )
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+        self.assertEqual(self.page.locator(".track-item").count(), 2)
+        self.assertEqual(self.errors, [])
 
     def test_native_library_restores_and_saves_automatic_lyrics(self) -> None:
         import base64
@@ -286,7 +335,7 @@ class PlayerRegressions(unittest.TestCase):
         pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         files = {
             "A.wav": wav_bytes(),
-            "A.lrc": b"[00:00.00]Sidecar",
+            "synced/A.lrc": b"[00:00.00]Sidecar",
             "A.png": pixel,
             "cover.png": pixel,
             "B.wav": wav_bytes(),
@@ -314,8 +363,9 @@ class PlayerRegressions(unittest.TestCase):
                         if (command === 'library_read') return Array.from(bytes(args.path));
                         if (command === 'library_write_lyrics') {
                             window.__libraryWrites.push(args);
-                            const path = args.trackPath.replace(/[.][^.]+$/, args.synced ? '.lrc' : '.txt');
-                            return {path, name: path.split('/').pop(), size: 1, lastModified: 2, kind: 'lyrics'};
+                            const name = args.trackPath.replace(/[.][^.]+$/, args.synced ? '.lrc' : '.txt');
+                            const path = `synced/${name}`;
+                            return {path, name, size: 1, lastModified: 2, kind: 'lyrics'};
                         }
                         throw new Error(command);
                     },
@@ -346,64 +396,191 @@ class PlayerRegressions(unittest.TestCase):
         pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         encoded = {
             "audio": base64.b64encode(wav_bytes()).decode(),
-            "lyrics": base64.b64encode(b"[00:00.00]Attached").decode(),
             "cover": base64.b64encode(pixel).decode(),
         }
         self.open_player("""
             window.__entries = [];
             window.__imports = [];
+            window.__inspects = [];
             window.__nativeCalls = [];
+            window.__lyricsWrites = [];
             const DATA = PAYLOAD;
             const bytes = kind => Uint8Array.from(atob(DATA[kind]), char => char.charCodeAt(0));
             const entry = path => ({
                 path, name: path.split('/').pop(), size: 1, lastModified: 1,
                 kind: path.endsWith('.wav') ? 'audio' : path.endsWith('.lrc') ? 'lyrics' : 'image',
             });
-            window.fetch = async () => { throw new Error('offline'); };
+            const candidatesFor = paths => {
+                window.__inspects.push(paths);
+                if (paths.includes('C:/Music')) {
+                    return [{sourcePath: 'C:/Music/D.wav', fileName: 'D.wav', title: 'D', artist: ''}];
+                }
+                if (paths.some(path => path.includes('drop'))) {
+                    return [{sourcePath: 'C:/drop/E.wav', fileName: 'E.wav', title: 'E', artist: 'Drop Artist'}];
+                }
+                return [{sourcePath: 'C:/input/C.wav', fileName: 'C.wav', title: 'C', artist: ''}];
+            };
+            window.fetch = async () => ({
+                ok: true,
+                json: async () => [{syncedLyrics: '[00:00.00]Downloaded'}],
+            });
             window.__TAURI__ = {
                 core: {
                     isTauri: () => true,
                     invoke: async (command, args = {}) => {
                         window.__nativeCalls.push({command, args});
-                        if (command === 'library_snapshot') return {root: 'managed', files: []};
+                        if (command === 'library_snapshot') return {root: 'managed', files: window.__entries};
+                        if (command === 'library_inspect') return candidatesFor(args.paths);
                         if (command === 'library_import') {
-                            window.__imports.push(args.paths);
-                            const source = args.paths[0];
-                            const path = source.includes('drop') ? 'drop/E.wav' : source.includes('Music') ? 'folder/D.wav' : 'C.wav';
-                            window.__entries.push(entry(path));
+                            window.__imports.push(args.tracks);
+                            for (const track of args.tracks) {
+                                const stem = `${track.title}${track.artist ? ` (${track.artist})` : ''}`;
+                                window.__entries.push(entry(`${stem}.wav`));
+                            }
                             return {root: 'managed', files: window.__entries};
                         }
-                        if (command === 'library_read') return bytes(args.path.endsWith('.lrc') ? 'lyrics' : args.path.endsWith('.png') ? 'cover' : 'audio');
-                        if (command === 'library_attach_lyrics') return entry('C.lrc');
-                        if (command === 'library_attach_cover') return entry('C.png');
+                        if (command === 'library_read') return bytes(args.path.endsWith('.png') ? 'cover' : 'audio');
+                        if (command === 'library_write_lyrics') {
+                            window.__lyricsWrites.push(args);
+                            return entry(`synced/${args.trackPath.replace(/[.][^.]+$/, '.lrc')}`);
+                        }
+                        if (command === 'library_attach_cover') return entry('Edited C (Artist C).png');
+                        if (command === 'library_fetch_cover') throw new Error('offline');
                         throw new Error(command);
                     },
                 },
                 dialog: {open: async options => {
                     if (options.directory) return 'C:/Music';
                     if (options.multiple === false && options.filters?.[0]?.extensions?.includes('png')) return 'C:/input/C.png';
-                    if (options.multiple === false) return 'C:/input/C.lrc';
                     return ['C:/input/C.wav'];
                 }},
                 event: {listen: async (name, handler) => { window.__dropHandler = handler; }},
             };
         """.replace("PAYLOAD", json.dumps(encoded)))
         self.page.locator("#add-files").click()
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        title = self.page.locator('.metadata-row [data-field="title"]')
+        artist = self.page.locator('.metadata-row [data-field="artist"]')
+        self.assertEqual(title.input_value(), "C")
+        self.assertEqual(artist.input_value(), "")
+        title.fill("Edited C")
+        artist.fill("Artist C")
+        self.page.locator("#metadata-confirm").click()
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+        self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'Edited C'")
+        self.assertEqual(self.page.locator("#mini-artist").inner_text(), "Artist C")
+        self.page.wait_for_function(
+            "window.__lyricsWrites.some(write => write.trackPath === 'Edited C (Artist C).wav' && write.synced)"
+        )
+        self.page.wait_for_function(
+            "window.__nativeCalls.some(call => call.command === 'library_fetch_cover'"
+            " && call.args.trackPath === 'Edited C (Artist C).wav'"
+            " && call.args.title === 'Edited C' && call.args.artist === 'Artist C')"
+        )
+
+        # Cancelling the dialog must not import anything.
+        self.page.locator("#add-files").click()
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        self.page.locator("#metadata-cancel").click()
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+        self.assertEqual(self.page.locator(".track-item").count(), 1)
+        self.assertEqual(len(self.page.evaluate("window.__imports")), 1)
+
         self.page.locator("#add-folder").click()
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        self.assertEqual(self.page.locator('.metadata-row [data-field="title"]').input_value(), "D")
+        self.page.locator("#metadata-confirm").click()
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+
         self.page.evaluate("window.__dropHandler({payload: {paths: ['C:/drop/E.wav']}})")
+        self.page.locator("#metadata-dialog").wait_for(state="visible")
+        self.assertEqual(self.page.locator('.metadata-row [data-field="title"]').input_value(), "E")
+        self.assertEqual(self.page.locator('.metadata-row [data-field="artist"]').input_value(), "Drop Artist")
+        self.page.locator("#metadata-confirm").click()
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 3")
+        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+
         imports = self.page.evaluate("window.__imports")
-        self.assertEqual(imports, [["C:/input/C.wav"], ["C:/Music"], ["C:/drop/E.wav"]])
-        self.page.locator("#add-lyrics").click()
-        self.page.wait_for_function("document.querySelector('#lyrics-lines').textContent.includes('Attached')")
-        attach = self.page.evaluate("window.__nativeCalls.find(call => call.command === 'library_attach_lyrics')")
-        self.assertEqual(attach["args"], {"sourcePath": "C:/input/C.lrc", "trackPath": "C.wav"})
+        self.assertEqual(imports, [
+            [{"sourcePath": "C:/input/C.wav", "title": "Edited C", "artist": "Artist C"}],
+            [{"sourcePath": "C:/Music/D.wav", "title": "D", "artist": ""}],
+            [{"sourcePath": "C:/drop/E.wav", "title": "E", "artist": "Drop Artist"}],
+        ])
+        self.assertEqual(
+            self.page.evaluate("window.__inspects"),
+            [["C:/input/C.wav"], ["C:/input/C.wav"], ["C:/Music"], ["C:/drop/E.wav"]],
+        )
+
+        self.page.locator(".track-main").nth(0).click()
+        self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'Edited C'")
         self.page.locator("#mini-cover-button").click()
         self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
         cover = self.page.evaluate("window.__nativeCalls.find(call => call.command === 'library_attach_cover')")
-        self.assertEqual(cover["args"], {"sourcePath": "C:/input/C.png", "trackPath": "C.wav"})
+        self.assertEqual(cover["args"], {"sourcePath": "C:/input/C.png", "trackPath": "Edited C (Artist C).wav"})
+        self.assertEqual(self.errors, [])
+
+
+    def test_native_downloads_missing_cover_by_track_title(self) -> None:
+        import base64
+        import json
+        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        encoded = {
+            "audio": base64.b64encode(wav_bytes()).decode(),
+            "cover": base64.b64encode(pixel).decode(),
+        }
+        self.open_player("""
+            window.__nativeCalls = [];
+            const DATA = PAYLOAD;
+            const bytes = kind => Array.from(atob(DATA[kind]), char => char.charCodeAt(0));
+            const entries = [
+                {path: 'One More Time (Daft Punk).wav', name: 'One More Time (Daft Punk).wav', size: 1, lastModified: 1, kind: 'audio'},
+                {path: 'Covered Song.wav', name: 'Covered Song.wav', size: 1, lastModified: 1, kind: 'audio'},
+                {path: 'Covered Song.jpg', name: 'Covered Song.jpg', size: 1, lastModified: 1, kind: 'image'},
+            ];
+            window.fetch = async () => { throw new Error('offline'); };
+            window.__TAURI__ = {
+                core: {
+                    isTauri: () => true,
+                    invoke: async (command, args = {}) => {
+                        window.__nativeCalls.push({command, args});
+                        if (command === 'library_snapshot') return {root: 'managed', files: entries};
+                        if (command === 'library_read') {
+                            const image = args.path.endsWith('.png') || args.path.endsWith('.jpg');
+                            return bytes(image ? 'cover' : 'audio');
+                        }
+                        if (command === 'library_fetch_cover') {
+                            return {
+                                path: 'One More Time (Daft Punk).png',
+                                name: 'One More Time (Daft Punk).png',
+                                size: 1,
+                                lastModified: 2,
+                                kind: 'image',
+                            };
+                        }
+                        throw new Error(command);
+                    },
+                },
+                dialog: {open: async () => null},
+                event: {listen: async () => {}},
+            };
+        """.replace("PAYLOAD", json.dumps(encoded)))
+        self.page.wait_for_function("window.__nativeCalls.some(call => call.command === 'library_fetch_cover')")
+        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
+        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
+        calls = [
+            call for call in self.page.evaluate("window.__nativeCalls")
+            if call["command"] == "library_fetch_cover"
+        ]
+        self.assertEqual(calls, [{
+            "command": "library_fetch_cover",
+            "args": {
+                "trackPath": "One More Time (Daft Punk).wav",
+                "title": "One More Time",
+                "artist": "Daft Punk",
+            },
+        }])
         self.assertEqual(self.errors, [])
 
 
@@ -411,7 +588,7 @@ class PlayerRegressions(unittest.TestCase):
         import base64
         pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
         self.open_player()
-        self.page.locator("#file-input").set_input_files({
+        self.import_files({
             "name": "track.wav", "mimeType": "audio/wav", "buffer": wav_bytes(),
         })
         self.page.wait_for_selector(".track-item")

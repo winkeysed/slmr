@@ -102,6 +102,23 @@ test("the shipped frontend contains no dormant streaming implementation", () => 
   }
 });
 
+test("lyrics UI exposes a single search action and metadata dialog", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const html = fs.readFileSync(path.join(__dirname, "..", "dist/index.html"), "utf8");
+  const app = fs.readFileSync(path.join(__dirname, "..", "dist/app.js"), "utf8");
+  assert.match(html, /id="metadata-dialog"/);
+  assert.match(html, /id="metadata-form"/);
+  assert.match(html, /id="metadata-confirm"/);
+  assert.match(html, />Найти и скачать LRC</);
+  for (const [name, contents] of [["index.html", html], ["app.js", app]]) {
+    assert.doesNotMatch(contents, /id="add-lyrics"|addLyrics/, name);
+    assert.doesNotMatch(contents, /id="download-lyrics"|downloadLyrics/, name);
+    assert.doesNotMatch(contents, /id="lyrics-input"|lyricsInput/, name);
+    assert.doesNotMatch(contents, /id="i-download"/, name);
+  }
+});
+
 test("native CSP allows Tauri IPC and LRCLIB", () => {
   const fs = require("node:fs");
   const path = require("node:path");

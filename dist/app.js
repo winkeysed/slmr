@@ -12,9 +12,9 @@
   const elements = {
     appearance: $("#appearance"), appearanceToggle: $("#appearance-toggle"), motion: $("#motion"),
     vizPreview: $("#viz-preview"),
-    addFiles: $("#add-files"), addFolder: $("#add-folder"), addLyrics: $("#add-lyrics"),
+    addFiles: $("#add-files"), addFolder: $("#add-folder"),
     clearQueue: $("#clear-queue"), clearSearch: $("#clear-search"), currentTime: $("#current-time"),
-    downloadLyrics: $("#download-lyrics"), dropOverlay: $("#drop-overlay"), duration: $("#duration"),
+    dropOverlay: $("#drop-overlay"), duration: $("#duration"),
     emptyAdd: $("#empty-add"), fileInput: $("#file-input"),
     findLyrics: $("#find-lyrics"), folderInput: $("#folder-input"), fullscreenExit: $("#fullscreen-exit"),
     fullscreenIcon: $("#fullscreen-icon"), fullscreenToggle: $("#fullscreen-toggle"),
@@ -24,8 +24,12 @@
     fxReset: $("#fx-reset"), fxReverb: $("#fx-reverb"), fxReverbMix: $("#fx-reverb-mix"),
     fxReverbValue: $("#fx-reverb-value"), fxToggle: $("#fx-toggle"),
     libraryEmpty: $("#library-empty"), lyricLines: $("#lyrics-lines"), lyricsArtist: $("#lyrics-track-artist"),
-    lyricsEmpty: $("#lyrics-empty"), lyricsInput: $("#lyrics-input"), lyricsScroll: $("#lyrics-scroll"),
+    lyricsEmpty: $("#lyrics-empty"), lyricsScroll: $("#lyrics-scroll"),
     lyricsSourceBadge: $("#lyrics-source-badge"), lyricsTitle: $("#lyrics-track-title"),
+    metadataCancel: $("#metadata-cancel"), metadataClose: $("#metadata-close"),
+    metadataConfirm: $("#metadata-confirm"), metadataDialog: $("#metadata-dialog"),
+    metadataError: $("#metadata-error"), metadataForm: $("#metadata-form"),
+    metadataHeading: $("#metadata-heading"), metadataList: $("#metadata-list"),
     miniArtist: $("#mini-artist"), miniTitle: $("#mini-title"), mute: $("#mute"), next: $("#next"),
     noResults: $("#no-results"), nowFormatBadge: $("#now-format-badge"), nowFxBadge: $("#now-fx-badge"),
     nowLyricsBadge: $("#now-lyrics-badge"), nowMeta: $("#now-meta"), nowRateBadge: $("#now-rate-badge"),
@@ -59,6 +63,7 @@
   let dragDepth = 0;
   let lyricRequest = 0;
   let cinemaTransition = Promise.resolve();
+  let metadataDialog = null;
 
   function readPreferences() {
     try {
@@ -644,7 +649,7 @@
   function cancelLyricRequest() {
     lyricRequest += 1;
     state.findingLyrics = false;
-    elements.findLyrics.querySelector("span").textContent = "Найти текст";
+    elements.findLyrics.querySelector("span").textContent = "Найти и скачать LRC";
   }
 
   async function registerLyricsFile(file, isCurrent = () => true) {
@@ -773,12 +778,12 @@
     return files;
   }
 
-  async function loadDirectory(handle, revision) {
+  async function loadDirectory(handle, revision, promptMetadata = true) {
     try {
       const files = await directoryFiles(handle);
       if (revision !== directoryRevision) return;
       directoryUI();
-      await addFiles(files, () => revision === directoryRevision);
+      await addFiles(files, () => revision === directoryRevision, { promptMetadata });
     } catch (error) {
       if (revision !== directoryRevision) return;
       directoryUI(true);
@@ -801,7 +806,7 @@
         : await handle.queryPermission({ mode: "read" });
       if (revision !== directoryRevision) return;
       directoryUI(permission !== "granted");
-      if (permission === "granted") await loadDirectory(handle, revision);
+      if (permission === "granted") await loadDirectory(handle, revision, false);
       else if (requestPermission) notify("Доступ к папке не предоставлен", true);
     } catch {
       if (revision !== directoryRevision) return;
@@ -833,6 +838,138 @@
     return file;
   }
 
+  /* ---- Track metadata dialog ---- */
+  let metadataQueue = Promise.resolve();
+
+  function createMetadataField(labelText, value, placeholder, field) {
+    const label = document.createElement("label");
+    label.className = "metadata-field";
+    const caption = document.createElement("span");
+    caption.textContent = labelText;
+    const input = document.createElement("input");
+    input.className = "metadata-input";
+    input.type = "text";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.dataset.field = field;
+    input.placeholder = placeholder;
+    input.value = value || "";
+    label.append(caption, input);
+    return label;
+  }
+
+  function createMetadataRow(item, index) {
+    const row = document.createElement("div");
+    row.className = "metadata-row";
+    row.dataset.index = String(index);
+    const file = document.createElement("div");
+    file.className = "metadata-file";
+    const name = document.createElement("span");
+    name.className = "metadata-file-name";
+    name.textContent = item.fileName || "Аудиофайл";
+    name.title = name.textContent;
+    file.append(name);
+    const title = createMetadataField("Название", item.title, "Название трека", "title");
+    const artist = createMetadataField("Исполнитель", item.artist, "Необязательно", "artist");
+    row.append(file, title, artist);
+    return row;
+  }
+
+  function setMetadataBusy(busy) {
+    elements.metadataForm.classList.toggle("busy", busy);
+    elements.metadataConfirm.disabled = busy;
+    elements.metadataCancel.disabled = busy;
+    elements.metadataClose.disabled = busy;
+    elements.metadataConfirm.textContent = busy ? "Добавляем…" : "Добавить";
+    for (const input of elements.metadataList.querySelectorAll("input")) input.disabled = busy;
+  }
+
+  function closeMetadataDialog(confirmed) {
+    const dialog = metadataDialog;
+    if (!dialog) return;
+    metadataDialog = null;
+    elements.metadataDialog.hidden = true;
+    elements.metadataList.replaceChildren();
+    document.body.classList.remove("metadata-open");
+    if (dialog.previousFocus?.isConnected) dialog.previousFocus.focus({ preventScroll: true });
+    dialog.resolve(confirmed);
+  }
+
+  function cancelMetadataDialog() {
+    if (!metadataDialog || metadataDialog.busy) return;
+    closeMetadataDialog(false);
+  }
+
+  function collectMetadataEdits() {
+    const dialog = metadataDialog;
+    if (!dialog) return [];
+    return dialog.items.map((item, index) => {
+      const row = elements.metadataList.querySelector(`.metadata-row[data-index="${index}"]`);
+      const titleInput = row?.querySelector('[data-field="title"]');
+      const artistInput = row?.querySelector('[data-field="artist"]');
+      const parsed = trackInfoFromPath(item.fileName || "");
+      const title = titleInput?.value.trim() || item.title?.trim() || parsed.title.trim()
+        || (item.fileName || "").replace(/\.[^.]+$/, "") || "track";
+      const artist = artistInput?.value.trim() || "";
+      return { ...item, title, artist };
+    });
+  }
+
+  async function confirmMetadataDialog() {
+    const dialog = metadataDialog;
+    if (!dialog || dialog.busy) return;
+    const edited = collectMetadataEdits();
+    dialog.busy = true;
+    elements.metadataError.hidden = true;
+    elements.metadataError.textContent = "";
+    setMetadataBusy(true);
+    try {
+      await dialog.onConfirm(edited);
+      dialog.busy = false;
+      closeMetadataDialog(true);
+    } catch (error) {
+      dialog.busy = false;
+      setMetadataBusy(false);
+      elements.metadataError.textContent = error?.message || String(error);
+      elements.metadataError.hidden = false;
+    }
+  }
+
+  function promptTrackMetadata(items, onConfirm) {
+    const task = metadataQueue.then(() => new Promise((resolve) => {
+      const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      elements.metadataList.replaceChildren(...items.map(createMetadataRow));
+      elements.metadataError.hidden = true;
+      elements.metadataError.textContent = "";
+      setMetadataBusy(false);
+      elements.metadataDialog.hidden = false;
+      document.body.classList.add("metadata-open");
+      metadataDialog = { items, onConfirm, previousFocus, busy: false, resolve };
+      const first = elements.metadataList.querySelector("input");
+      (first || elements.metadataConfirm).focus({ preventScroll: true });
+    }));
+    metadataQueue = task.catch(() => {});
+    return task;
+  }
+
+  function trapMetadataFocus(event) {
+    const focusable = [...elements.metadataForm.querySelectorAll("input:not(:disabled), button:not(:disabled)")]
+      .filter((element) => element.getClientRects().length > 0);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (!elements.metadataForm.contains(document.activeElement)) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   async function refreshNativeSnapshot(snapshot) {
     const loaded = new Set(state.tracks.filter((track) => track.managedPath).map((track) => track.managedPath));
     const files = [];
@@ -843,13 +980,14 @@
       if (entry.kind === "image") coverFiles.push(file);
       else files.push(file);
     }
-    await addFiles(files);
+    await addFiles(files, () => true, { promptMetadata: false });
     for (const track of state.tracks) {
       const cover = findAutomaticCover(track, coverFiles);
       if (cover) setTrackCover(track, cover);
     }
     renderCover();
     void fetchMissingNativeLyrics();
+    void fetchMissingNativeCovers();
   }
 
   function nativeError(error) {
@@ -857,9 +995,22 @@
   }
 
   async function importNativePaths(paths) {
+    if (!native || !paths?.length) return;
     try {
-      const snapshot = await native.core.invoke("library_import", { paths });
-      await refreshNativeSnapshot(snapshot);
+      const candidates = await native.core.invoke("library_inspect", { paths });
+      if (!Array.isArray(candidates) || !candidates.length) {
+        notify("Поддерживаемые аудиофайлы не найдены", true);
+        return;
+      }
+      await promptTrackMetadata(candidates, async (edited) => {
+        const tracks = edited.map((track) => ({
+          sourcePath: track.sourcePath,
+          title: track.title,
+          artist: track.artist,
+        }));
+        const snapshot = await native.core.invoke("library_import", { tracks });
+        await refreshNativeSnapshot(snapshot);
+      });
     } catch (error) {
       nativeError(error);
     }
@@ -896,34 +1047,37 @@
     }
   }
 
-  async function addFiles(fileList, isCurrent = () => true) {
-    const files = Array.from(fileList || []);
-    const lyricFiles = files.filter((file) => ["lrc", "txt"].includes(extension(file.name)));
-    const audioFiles = files.filter((file) => hasAudioExtension(file.name));
+  async function registerIncomingLyrics(lyricFiles, isCurrent) {
     let addedLyrics = 0;
-    let addedTracks = 0;
-    let duplicates = 0;
-
     for (const file of lyricFiles) {
       try {
         await registerLyricsFile(file, isCurrent);
-        if (!isCurrent()) return;
+        if (!isCurrent()) return { addedLyrics, current: false };
         addedLyrics += 1;
       } catch {
         notify(`Не удалось прочитать текст: ${file.name}`, true);
       }
     }
+    return { addedLyrics, current: isCurrent() };
+  }
 
-    if (!isCurrent()) return;
-    for (const file of audioFiles) {
+  async function commitAudioImport(lyricFiles, audioFiles, edited, isCurrent) {
+    const { addedLyrics, current } = await registerIncomingLyrics(lyricFiles, isCurrent);
+    if (!current) return;
+    let addedTracks = 0;
+    let duplicates = 0;
+
+    audioFiles.forEach((file, index) => {
+      const info = edited?.[index] || trackInfoFromPath(file.name);
+      const title = info.title || file.name;
+      const artist = info.artist || "";
       const path = filePath(file);
       const identity = `${path.toLowerCase()}:${file.size}:${file.lastModified}`;
-      const info = trackInfoFromPath(file.name);
       const duplicate = state.tracks.some((track) => !track.remote && track.file?.size === file.size
-        && track.title === info.title && track.artist === info.artist);
+        && track.title === title && track.artist === artist);
       if (state.trackKeys.has(identity) || duplicate) {
         duplicates += 1;
-        continue;
+        return;
       }
       const track = {
         id: `track-${Date.now()}-${trackSequence += 1}`,
@@ -932,9 +1086,11 @@
         path,
         managedPath: native ? path : null,
         coverUrl: null,
+        coverRequested: false,
+        coverUserChosen: false,
         url: URL.createObjectURL(file),
-        title: info.title || file.name,
-        artist: info.artist,
+        title: title || file.name,
+        artist,
         duration: Number.NaN,
         countedDuration: 0,
         lyrics: findStoredLyrics(path),
@@ -947,7 +1103,7 @@
       state.tracksById.set(track.id, track);
       addedTracks += 1;
       probeDuration(track);
-    }
+    });
 
     if (!state.currentId && state.tracks.length) {
       await selectTrack(state.tracks[0].id, false, false);
@@ -959,7 +1115,36 @@
     if (addedTracks) notify(`Добавлено треков: ${addedTracks}${addedLyrics ? ` · текстов: ${addedLyrics}` : ""}`);
     else if (addedLyrics) notify(addedLyrics === 1 ? "Текст добавлен" : `Добавлено текстов: ${addedLyrics}`);
     else if (duplicates) notify("Эти треки уже есть в очереди");
-    else if (files.length) notify("Поддерживаемые аудиофайлы не найдены", true);
+    else if (audioFiles.length || lyricFiles.length) notify("Поддерживаемые аудиофайлы не найдены", true);
+  }
+
+  async function addFiles(fileList, isCurrent = () => true, { promptMetadata = true } = {}) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const lyricFiles = files.filter((file) => ["lrc", "txt"].includes(extension(file.name)));
+    const audioFiles = files.filter((file) => hasAudioExtension(file.name));
+
+    if (!audioFiles.length) {
+      const { addedLyrics, current } = await registerIncomingLyrics(lyricFiles, isCurrent);
+      if (!current) return;
+      if (addedLyrics) notify(addedLyrics === 1 ? "Текст добавлен" : `Добавлено текстов: ${addedLyrics}`);
+      else notify("Поддерживаемые аудиофайлы не найдены", true);
+      return;
+    }
+
+    if (!promptMetadata) {
+      await commitAudioImport(lyricFiles, audioFiles, null, isCurrent);
+      return;
+    }
+
+    const candidates = audioFiles.map((file) => {
+      const info = trackInfoFromPath(file.name);
+      return { file, fileName: file.name, title: info.title, artist: info.artist };
+    });
+    await promptTrackMetadata(candidates, async (edited) => {
+      if (!isCurrent()) return;
+      await commitAudioImport(lyricFiles, audioFiles, edited, isCurrent);
+    });
   }
 
   async function selectTrack(id, shouldPlay = true, switchMobileView = true) {
@@ -1243,7 +1428,8 @@
     }
   }
 
-  function setTrackCover(track, file) {
+  function setTrackCover(track, file, userChosen = false) {
+    if (userChosen) track.coverUserChosen = true;
     if (track.coverUrl) URL.revokeObjectURL(track.coverUrl);
     track.coverUrl = URL.createObjectURL(file);
     if (track.id === state.currentId) renderCover(track);
@@ -1269,10 +1455,47 @@
       });
       const sourcePath = Array.isArray(selected) ? selected[0] : selected;
       if (!sourcePath) return;
-      const entry = await native.core.invoke("library_attach_cover", { sourcePath, trackPath: track.managedPath });
-      setTrackCover(track, await nativeFile(entry));
+      const wasUserChosen = track.coverUserChosen;
+      let attached = false;
+      track.coverUserChosen = true;
+      try {
+        const entry = await native.core.invoke("library_attach_cover", { sourcePath, trackPath: track.managedPath });
+        attached = true;
+        setTrackCover(track, await nativeFile(entry), true);
+      } catch (error) {
+        if (!attached) track.coverUserChosen = wasUserChosen;
+        throw error;
+      }
     } catch (error) {
       nativeError(error);
+    }
+  }
+
+  async function fetchNativeCover(track) {
+    if (!native || !track?.managedPath || track.coverUrl || track.coverUserChosen) return;
+    if (state.tracksById.get(track.id) !== track) return;
+    track.coverRequested = true;
+    try {
+      const entry = await native.core.invoke("library_fetch_cover", {
+        trackPath: track.managedPath,
+        title: track.title || "",
+        artist: track.artist || "",
+      });
+      if (!entry || state.tracksById.get(track.id) !== track || track.coverUrl || track.coverUserChosen) return;
+      const file = await nativeFile(entry);
+      if (state.tracksById.get(track.id) !== track || track.coverUrl || track.coverUserChosen) return;
+      setTrackCover(track, file);
+    } catch {
+      // Automatic cover lookup is best-effort; the cover picker remains available.
+    }
+  }
+
+  async function fetchMissingNativeCovers() {
+    const missing = state.tracks.filter((track) => track.managedPath && !track.coverUrl && !track.coverRequested && !track.coverUserChosen);
+    for (const track of missing) track.coverRequested = true;
+    for (const track of missing) {
+      if (state.tracksById.get(track.id) !== track) continue;
+      await fetchNativeCover(track);
     }
   }
 
@@ -1285,7 +1508,6 @@
     elements.lyricsTitle.textContent = title;
     elements.lyricsArtist.textContent = artist;
     elements.findLyrics.disabled = !track || state.findingLyrics;
-    elements.addLyrics.disabled = !track;
     document.title = track ? `${track.title} — slmr` : "slmr — веб-плеер";
     renderNowMeta();
     renderCover(track);
@@ -1354,8 +1576,6 @@
     elements.lyricLines.replaceChildren();
     elements.lyricsEmpty.hidden = Boolean(lyrics);
     elements.lyricLines.hidden = !lyrics;
-    elements.downloadLyrics.disabled = !lyrics;
-    elements.downloadLyrics.querySelector("span").textContent = lyrics && !lyrics.synced ? "Скачать TXT" : "Скачать LRC";
     renderOffset();
 
     if (!lyrics) {
@@ -1363,8 +1583,8 @@
       const hint = elements.lyricsEmpty.querySelector("span");
       heading.textContent = track ? "Текст пока не добавлен" : "Здесь появится текст песни";
       hint.textContent = track
-        ? "Выберите .lrc или .txt с тем же именем, что у трека, либо найдите текст в LRCLIB."
-        : "Добавьте .lrc вместе с музыкой или найдите текст в LRCLIB.";
+        ? "Нажмите «Найти и скачать LRC» — плеер поищет синхронный текст в LRCLIB."
+        : "Добавьте музыку: тексты .lrc подхватятся автоматически или нажмите «Найти и скачать LRC».";
       return;
     }
 
@@ -1510,41 +1730,7 @@
     centerActiveLyric();
   }
 
-  async function attachNativeLyrics() {
-    const track = currentTrack();
-    if (!track?.managedPath) return;
-    try {
-      const selected = await native.dialog.open({
-        multiple: false,
-        filters: [{ name: "Lyrics", extensions: ["lrc", "txt"] }],
-      });
-      const sourcePath = Array.isArray(selected) ? selected[0] : selected;
-      if (!sourcePath) return;
-      const entry = await native.core.invoke("library_attach_lyrics", { sourcePath, trackPath: track.managedPath });
-      await attachExplicitLyrics(await nativeFile(entry));
-    } catch (error) {
-      nativeError(error);
-    }
-  }
-
-  async function attachExplicitLyrics(file) {
-    const track = currentTrack();
-    if (!track || !file) return;
-    cancelLyricRequest();
-    try {
-      const lyricsDocument = await registerLyricsFile(file);
-      track.lyrics = lyricsDocument;
-      state.activeLyric = -2;
-      renderLibrary();
-      renderLyrics(true);
-      renderNowMeta();
-      notify(`Текст привязан к «${track.title}»`);
-    } catch {
-      notify("Не удалось прочитать файл текста", true);
-    }
-  }
-
-  function lyricsDownloadText(lyrics) {
+  function lyricsFileText(lyrics) {
     if (typeof lyrics.raw === "string") return lyrics.raw;
     if (!lyrics.synced) return lyrics.lines.map((line) => line.text).join("\n");
     return lyrics.lines.map((line) => {
@@ -1555,49 +1741,6 @@
       const timestamp = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(fraction).padStart(2, "0")}`;
       return `[${timestamp}]${line.text}`;
     }).join("\n");
-  }
-
-  function lyricsDownloadName(track) {
-    const original = track.file?.name || track.title || "lyrics";
-    const withoutExtension = original.replace(/\.[^.]+$/, "");
-    const base = withoutExtension.replace(/[<>:"/\\|?*]/g, "_").replace(/[. ]+$/, "") || "lyrics";
-    return `${base}.${track.lyrics.synced ? "lrc" : "txt"}`;
-  }
-
-  async function downloadCurrentLyrics() {
-    const track = currentTrack();
-    if (!track?.lyrics) return;
-    const contents = lyricsDownloadText(track.lyrics);
-    const fileName = lyricsDownloadName(track);
-    const extension = track.lyrics.synced ? "lrc" : "txt";
-    elements.downloadLyrics.disabled = true;
-    try {
-      const tauri = window.__TAURI__;
-      if (tauri?.dialog?.save && tauri?.core?.invoke) {
-        const path = await tauri.dialog.save({
-          defaultPath: fileName,
-          filters: [{ name: "Текст песни", extensions: [extension] }],
-        });
-        if (!path) return;
-        await tauri.core.invoke("save_lyrics", { path, contents });
-        notify(`Текст сохранён: ${path}`);
-        return;
-      }
-
-      const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = fileName;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      notify(`Скачивание: ${fileName}`);
-    } catch (error) {
-      notify(`Не удалось сохранить текст: ${error.message || error}`, true);
-    } finally {
-      elements.downloadLyrics.disabled = !currentTrack()?.lyrics;
-    }
   }
 
   async function fetchLyrics(track) {
@@ -1623,7 +1766,7 @@
     try {
       const entry = await native.core.invoke("library_write_lyrics", {
         trackPath: track.managedPath,
-        contents: lyricsDownloadText(track.lyrics),
+        contents: lyricsFileText(track.lyrics),
         synced: track.lyrics.synced,
       });
       track.lyrics.source = entry.name;
@@ -1637,10 +1780,12 @@
   async function fetchMissingNativeLyrics() {
     let found = 0;
     const missing = state.tracks.filter((track) => track.managedPath && !track.lyrics && !track.lyricsRequested);
+    for (const track of missing) track.lyricsRequested = true;
     for (const track of missing) {
-      track.lyricsRequested = true;
+      if (state.tracksById.get(track.id) !== track || track.lyrics) continue;
       try {
         const { raw, lyricsDocument } = await fetchLyrics(track);
+        if (state.tracksById.get(track.id) !== track || track.lyrics) continue;
         track.lyrics = { ...lyricsDocument, raw, source: "LRCLIB" };
         await saveNativeLyrics(track);
         found += 1;
@@ -1681,7 +1826,7 @@
       if (requestId === lyricRequest) {
         state.findingLyrics = false;
         elements.findLyrics.disabled = !currentTrack();
-        label.textContent = "Найти текст";
+        label.textContent = "Найти и скачать LRC";
       }
     }
   }
@@ -1800,25 +1945,30 @@
     for (const button of coverButtons) button.addEventListener("click", () => void chooseCover());
     coverInput.addEventListener("change", () => {
       const track = currentTrack();
-      if (track && coverInput.files[0]) setTrackCover(track, coverInput.files[0]);
+      if (track && coverInput.files[0]) setTrackCover(track, coverInput.files[0], true);
       coverInput.value = "";
     });
     elements.addFolder.addEventListener("click", () => void chooseDirectory());
     $("#restore-folder").addEventListener("click", () => void restoreDirectory(true));
     $("#forget-folder").addEventListener("click", forgetDirectory);
-    elements.addLyrics.addEventListener("click", () => native ? void attachNativeLyrics() : elements.lyricsInput.click());
-    elements.downloadLyrics.addEventListener("click", () => void downloadCurrentLyrics());
     elements.fileInput.addEventListener("change", async () => {
-      await addFiles(elements.fileInput.files);
+      const files = Array.from(elements.fileInput.files || []);
       elements.fileInput.value = "";
+      await addFiles(files);
     });
     elements.folderInput.addEventListener("change", async () => {
-      await addFiles(elements.folderInput.files);
+      const files = Array.from(elements.folderInput.files || []);
       elements.folderInput.value = "";
+      await addFiles(files);
     });
-    elements.lyricsInput.addEventListener("change", async () => {
-      await attachExplicitLyrics(elements.lyricsInput.files[0]);
-      elements.lyricsInput.value = "";
+    elements.metadataForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void confirmMetadataDialog();
+    });
+    elements.metadataCancel.addEventListener("click", cancelMetadataDialog);
+    elements.metadataClose.addEventListener("click", cancelMetadataDialog);
+    elements.metadataDialog.addEventListener("click", (event) => {
+      if (event.target === elements.metadataDialog) cancelMetadataDialog();
     });
 
     elements.play.addEventListener("click", togglePlayback);
@@ -1995,7 +2145,7 @@
       event.preventDefault();
       dragDepth = 0;
       elements.dropOverlay.hidden = true;
-      if (native) return;
+      if (native || metadataDialog) return;
       try {
         const files = await droppedFiles(event.dataTransfer);
         if (files) await addFiles(files);
@@ -2006,6 +2156,15 @@
 
     document.addEventListener("keydown", (event) => {
       const target = event.target;
+      if (metadataDialog) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cancelMetadataDialog();
+        } else if (event.key === "Tab") {
+          trapMetadataFocus(event);
+        }
+        return;
+      }
       if (!elements.appearance.hidden) {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -2063,7 +2222,7 @@
     window.addEventListener("beforeunload", () => {
       for (const track of state.tracks) {
         if (!track.remote && track.url) URL.revokeObjectURL(track.url);
-      if (track.coverUrl) URL.revokeObjectURL(track.coverUrl);
+        if (track.coverUrl) URL.revokeObjectURL(track.coverUrl);
       }
     });
   }

@@ -53,6 +53,12 @@ def wait_for_track_title(page, title: str) -> None:
     )
 
 
+def confirm_metadata(page) -> None:
+    page.locator("#metadata-dialog").wait_for(state="visible")
+    page.locator("#metadata-confirm").click()
+    page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+
+
 def check_remembered_directory(browser, errors) -> None:
     """Sandbox and synthetic handles only: no device paths, uploads or native picker."""
     page = browser.new_page(viewport={"width": 1200, "height": 800})
@@ -112,6 +118,7 @@ def check_remembered_directory(browser, errors) -> None:
     )
     page.goto((ROOT / "dist" / "index.html").as_uri())
     page.locator("#add-folder").click()
+    confirm_metadata(page)
     page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
     assert page.locator("#lyrics-track-title").inner_text() == "Remembered"
     assert page.locator(".lyric-line").text_content() == "Restored lyric"
@@ -170,6 +177,7 @@ def check_remembered_directory(browser, errors) -> None:
     assert page.locator("#remembered-folder").is_hidden()
     page.evaluate("delete sessionStorage.missing; delete sessionStorage.cancel")
     page.locator("#add-folder").click()
+    confirm_metadata(page)
     page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
     page.locator("#clear-queue").click()
     page.reload()
@@ -178,9 +186,12 @@ def check_remembered_directory(browser, errors) -> None:
     print("PASS: missing folder, explicit Forget and clear queue prevent restoration")
     page.evaluate("sessionStorage.delayLyrics = 'yes'")
     page.locator("#add-folder").click()
+    page.locator("#metadata-dialog").wait_for(state="visible")
+    page.locator("#metadata-confirm").click()
     page.wait_for_function("typeof window.__resumeLyrics === 'function'")
-    page.locator("#forget-folder").click()
+    page.evaluate("document.querySelector('#forget-folder').click()")
     page.evaluate("window.__resumeLyrics()")
+    page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
     page.evaluate("async () => { await Promise.resolve(); await Promise.resolve(); }")
     assert page.locator(".track-item").count() == 0
     assert page.locator("#remembered-folder").is_hidden()
@@ -209,6 +220,9 @@ def check_remembered_directory(browser, errors) -> None:
         }});
         document.dispatchEvent(drop);
     }""", list(wav_seconds(1)))
+    stored.locator("#metadata-dialog").wait_for(state="visible")
+    stored.locator("#metadata-confirm").click()
+    stored.wait_for_function("document.querySelector('#metadata-dialog').hidden")
     wait_for_track_title(stored, "Persisted")
     stored.reload()
     wait_for_track_title(stored, "Persisted")
@@ -246,6 +260,7 @@ def check_appearance_and_seek(browser, errors) -> None:
         {"name": "Test.lrc", "mimeType": "text/plain", "buffer": b"[00:00.00]Intro\n[00:20.00]Verse"},
         {"name": "Next.wav", "mimeType": "audio/wav", "buffer": wav_seconds(40)},
     ])
+    confirm_metadata(page)
     page.wait_for_function("document.querySelector('#audio').duration === 40")
     page.evaluate("""() => {
       window.plays = 0;
@@ -357,6 +372,7 @@ def main() -> None:
             {"name": f"{SECOND_SONG} ({SECOND_ARTIST}).wav", "mimeType": "audio/wav", "buffer": wav},
             {"name": f"{FIRST_SONG} ({FIRST_ARTIST}).lrc", "mimeType": "text/plain", "buffer": lrc},
         ])
+        confirm_metadata(page)
         page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
         page.wait_for_function("document.querySelector('#duration').textContent !== '--:--'")
         assert page.locator("#lyrics-track-title").inner_text() == FIRST_SONG
@@ -379,13 +395,10 @@ def main() -> None:
         wait_for_active_lyric_centered(page)
         print("PASS: delegated queue row selection")
 
-        assert page.locator("#download-lyrics").is_enabled()
-        with page.expect_download() as download_info:
-            page.locator("#download-lyrics").click()
-        download = download_info.value
-        assert download.suggested_filename == f"{FIRST_SONG} ({FIRST_ARTIST}).lrc"
-        assert download.path().read_text(encoding="utf-8") == lrc.decode("utf-8")
-        print("PASS: local WAV import, centered LRC and byte-exact LRC download")
+        assert page.locator("#add-lyrics").count() == 0
+        assert page.locator("#download-lyrics").count() == 0
+        assert page.locator("#find-lyrics").inner_text().strip() == "Найти и скачать LRC"
+        print("PASS: local WAV import, centered LRC and single lyrics action")
 
         page.locator("#play").click()
         page.wait_for_function("!document.querySelector('#audio').paused")
@@ -549,16 +562,12 @@ def main() -> None:
             {"name": f"{FIRST_SONG} ({FIRST_ARTIST}).wav", "mimeType": "audio/wav", "buffer": wav},
             {"name": f"{FIRST_SONG} ({FIRST_ARTIST}).lrc", "mimeType": "text/plain", "buffer": lrc},
         ])
-        chrome_page.wait_for_function("!document.querySelector('#download-lyrics').disabled")
-        chrome_page.locator("#download-lyrics").click()
-        chrome_page.wait_for_function("window.__slmrWindowCalls.some(call => call[0] === 'invoke')")
-        invoke_call = chrome_page.evaluate("window.__slmrWindowCalls.find(call => call[0] === 'invoke')")
-        assert invoke_call[1] == "save_lyrics"
-        assert invoke_call[2]["path"].endswith(f"{FIRST_SONG} ({FIRST_ARTIST}).lrc")
-        assert invoke_call[2]["contents"] == lrc.decode("utf-8")
+        confirm_metadata(chrome_page)
+        chrome_page.wait_for_selector(".track-item")
+        assert chrome_page.locator("#find-lyrics").inner_text().strip() == "Найти и скачать LRC"
         chrome_page.screenshot(path=ARTIFACTS / "slmr-web-custom-chrome.png", full_page=True)
         chrome_page.close()
-        print("PASS: custom titlebar, rounded corners and native LRC save payload")
+        print("PASS: custom titlebar, rounded corners and metadata import")
 
         check_appearance_and_seek(browser, errors)
         check_remembered_directory(browser, errors)

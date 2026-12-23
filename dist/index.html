@@ -35,7 +35,6 @@
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"/></symbol>
     <symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h10M4 11h10M4 16h7M17 13l4 3-4 3z"/></symbol>
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
-    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 19h14"/></symbol>
     <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></symbol>
     <symbol id="i-restore" viewBox="0 0 24 24"><path d="M8 8V5h11v11h-3M5 8h11v11H5z"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="17" r="2" fill="currentColor"/></symbol>
@@ -183,14 +182,8 @@
           </div>
         </div>
         <div class="lyrics-actions">
-          <button class="button button-quiet" id="find-lyrics" type="button" title="Искать текст на lrclib.net" disabled>
-            <svg><use href="#i-globe"/></svg><span>Найти текст</span>
-          </button>
-          <button class="button button-quiet" id="add-lyrics" type="button" disabled>
-            <svg><use href="#i-plus"/></svg><span>Добавить .lrc</span>
-          </button>
-          <button class="button button-quiet" id="download-lyrics" type="button" title="Сохранить текст на компьютер" disabled>
-            <svg><use href="#i-download"/></svg><span>Скачать LRC</span>
+          <button class="button button-quiet" id="find-lyrics" type="button" title="Найти и скачать синхронный текст в LRCLIB" disabled>
+            <svg><use href="#i-globe"/></svg><span>Найти и скачать LRC</span>
           </button>
         </div>
       </header>
@@ -227,7 +220,7 @@
         <div class="lyrics-empty" id="lyrics-empty">
           <svg><use href="#i-lyrics"/></svg>
           <p>Здесь появится текст песни</p>
-          <span>Добавьте .lrc вместе с музыкой или найдите текст в LRCLIB.</span>
+          <span>Добавьте .lrc вместе с музыкой или нажмите «Найти и скачать LRC».</span>
         </div>
         <div class="lyrics-lines" id="lyrics-lines"></div>
       </div>
@@ -346,8 +339,27 @@
   <audio id="audio" preload="metadata"></audio>
   <input id="file-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.lrc,.txt" multiple hidden>
   <input id="folder-input" type="file" webkitdirectory multiple hidden>
-  <input id="lyrics-input" type="file" accept=".lrc,.txt,text/plain" hidden>
   <input id="cover-input" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" hidden>
+
+  <div class="metadata-overlay" id="metadata-dialog" hidden>
+    <form class="metadata-dialog" id="metadata-form" role="dialog" aria-modal="true" aria-labelledby="metadata-heading">
+      <header class="metadata-head">
+        <div>
+          <h2 id="metadata-heading">Добавление треков</h2>
+          <p class="metadata-hint">Проверьте название и исполнителя — треки сохранятся в библиотеке с этими данными.</p>
+        </div>
+        <button class="icon-button" id="metadata-close" type="button" title="Отмена" aria-label="Закрыть окно добавления">
+          <svg><use href="#i-x"/></svg>
+        </button>
+      </header>
+      <div class="metadata-list" id="metadata-list"></div>
+      <p class="metadata-error" id="metadata-error" role="alert" hidden></p>
+      <footer class="metadata-actions">
+        <button class="button button-quiet" id="metadata-cancel" type="button">Отмена</button>
+        <button class="button button-primary" id="metadata-confirm" type="submit">Добавить</button>
+      </footer>
+    </form>
+  </div>
 
   <div class="drop-overlay" id="drop-overlay" hidden>
     <div><svg><use href="#i-music"/></svg><strong>Отпустите файлы</strong><span>Музыка и тексты добавятся в очередь</span></div>
