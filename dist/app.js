@@ -11,6 +11,7 @@
   const audio = $("#audio");
   const elements = {
     appearance: $("#appearance"), appearanceToggle: $("#appearance-toggle"), motion: $("#motion"),
+    cinemaBackdrop: $("#cinema-backdrop"), cinemaBg: $("#cinema-bg"),
     vizPreview: $("#viz-preview"),
     addFiles: $("#add-files"), addFolder: $("#add-folder"),
     clearQueue: $("#clear-queue"), clearSearch: $("#clear-search"), currentTime: $("#current-time"),
@@ -63,7 +64,16 @@
   let dragDepth = 0;
   let lyricRequest = 0;
   let cinemaTransition = Promise.resolve();
+  let cinemaReturnTimer = 0;
+  let coverPaletteToken = 0;
   let metadataDialog = null;
+  const COVER_PALETTE_VARS = [
+    "--bg", "--panel", "--panel-hover", "--panel-active",
+    "--border", "--border-strong", "--text", "--muted", "--faint",
+    "--accent", "--accent-text", "--danger",
+  ];
+  const coverPaletteCache = new Map();
+  const coverPaletteRequests = new Map();
 
   function readPreferences() {
     try {
@@ -76,6 +86,7 @@
 
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const palettes = [...elements.appearance.querySelectorAll("[data-palette]")];
+  const fonts = [...elements.appearance.querySelectorAll("[data-font]")];
   const sizes = [...elements.appearance.querySelectorAll("[data-size]")];
   let signalColor;
   let trackMotion;
@@ -83,6 +94,7 @@
   const savedFx = preferences.fx && typeof preferences.fx === "object" ? preferences.fx : {};
   const state = {
     palette: palettes.some(button => button.dataset.palette === preferences.palette) ? preferences.palette : "mono",
+    font: fonts.some(button => button.dataset.font === preferences.font) ? preferences.font : "medeo",
     lyricSize: sizes.some(button => button.dataset.size === preferences.lyricSize) ? preferences.lyricSize : "normal",
     animations: preferences.animations !== false,
     tracks: [],
@@ -115,6 +127,7 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         palette: state.palette,
+        font: state.font,
         lyricSize: state.lyricSize,
         animations: state.animations,
         volume: audio.volume,
@@ -361,13 +374,193 @@
     return !state.animations || reducedMotion.matches;
   }
 
+  function readSignalColor() {
+    return getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+  }
+
+  function clampUnit(value) {
+    return Math.min(1, Math.max(0, value));
+  }
+
+  function rgbToHsl(red, green, blue) {
+    const maximum = Math.max(red, green, blue);
+    const minimum = Math.min(red, green, blue);
+    const lightness = (maximum + minimum) / 2;
+    if (maximum === minimum) return { h: 0, s: 0, l: lightness };
+    const delta = maximum - minimum;
+    const saturation = lightness > 0.5 ? delta / (2 - maximum - minimum) : delta / (maximum + minimum);
+    let hue;
+    if (maximum === red) hue = (green - blue) / delta + (green < blue ? 6 : 0);
+    else if (maximum === green) hue = (blue - red) / delta + 2;
+    else hue = (red - green) / delta + 4;
+    return { h: hue * 60, s: saturation, l: lightness };
+  }
+
+  function hslToHex(hue, saturation, lightness) {
+    const sector = ((((hue % 360) + 360) % 360) / 60);
+    const s = clampUnit(saturation);
+    const l = clampUnit(lightness);
+    const chroma = (1 - Math.abs(2 * l - 1)) * s;
+    const secondary = chroma * (1 - Math.abs((sector % 2) - 1));
+    const match = l - chroma / 2;
+    let rgb;
+    if (sector < 1) rgb = [chroma, secondary, 0];
+    else if (sector < 2) rgb = [secondary, chroma, 0];
+    else if (sector < 3) rgb = [0, chroma, secondary];
+    else if (sector < 4) rgb = [0, secondary, chroma];
+    else if (sector < 5) rgb = [secondary, 0, chroma];
+    else rgb = [chroma, 0, secondary];
+    return `#${rgb.map((value) => Math.round((value + match) * 255).toString(16).padStart(2, "0")).join("")}`;
+  }
+
+  function analyzeCoverPalette(image) {
+    const size = 32;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("Canvas unavailable");
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (!width || !height) throw new Error("Cover has no dimensions");
+    const side = Math.min(width, height);
+    context.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
+    const pixels = context.getImageData(0, 0, size, size).data;
+    const bins = Array.from({ length: 24 }, () => ({ weight: 0, hue: 0, saturation: 0, lightness: 0 }));
+    let red = 0;
+    let green = 0;
+    let blue = 0;
+    let count = 0;
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index + 3] < 128) continue;
+      const r = pixels[index] / 255;
+      const g = pixels[index + 1] / 255;
+      const b = pixels[index + 2] / 255;
+      red += r;
+      green += g;
+      blue += b;
+      count += 1;
+      const hsl = rgbToHsl(r, g, b);
+      if (hsl.l < 0.07 || hsl.l > 0.95) continue;
+      const weight = hsl.s * hsl.s * (1 - Math.abs(hsl.l - 0.5) * 0.9);
+      if (weight <= 0.003) continue;
+      const bin = bins[Math.min(23, Math.floor(hsl.h / 15))];
+      bin.weight += weight;
+      bin.hue += hsl.h * weight;
+      bin.saturation += hsl.s * weight;
+      bin.lightness += hsl.l * weight;
+    }
+    if (!count) throw new Error("Cover has no visible pixels");
+    const strongest = bins.reduce((best, bin) => (bin.weight > best.weight ? bin : best), bins[0]);
+    let hue;
+    let saturation;
+    let lightness;
+    if (strongest.weight > 0.25) {
+      hue = strongest.hue / strongest.weight;
+      saturation = strongest.saturation / strongest.weight;
+      lightness = strongest.lightness / strongest.weight;
+    } else {
+      ({ h: hue, s: saturation, l: lightness } = rgbToHsl(red / count, green / count, blue / count));
+    }
+    const colorful = saturation > 0.18 && lightness > 0.12 && lightness < 0.88;
+    const backgroundSaturation = Math.min(0.32, Math.max(0.07, 0.07 + saturation * 0.24));
+    const backgroundLightness = Math.min(0.115, Math.max(0.065, 0.085 + (lightness - 0.5) * 0.03));
+    const accentSaturation = colorful
+      ? Math.min(0.88, Math.max(0.5, 0.48 + saturation * 0.42))
+      : Math.min(0.16, 0.04 + saturation * 0.25);
+    const accentLightness = colorful
+      ? Math.min(0.76, Math.max(0.6, 0.66 + (lightness - 0.5) * 0.1))
+      : 0.86;
+    return {
+      "--bg": hslToHex(hue, backgroundSaturation, backgroundLightness),
+      "--panel": hslToHex(hue, backgroundSaturation * 0.95, backgroundLightness + 0.045),
+      "--panel-hover": hslToHex(hue, backgroundSaturation * 0.9, backgroundLightness + 0.09),
+      "--panel-active": hslToHex(hue, backgroundSaturation * 0.85, backgroundLightness + 0.135),
+      "--border": hslToHex(hue, backgroundSaturation * 0.82, backgroundLightness + 0.1),
+      "--border-strong": hslToHex(hue, backgroundSaturation * 0.78, backgroundLightness + 0.24),
+      "--text": hslToHex(hue, Math.min(0.24, backgroundSaturation * 0.7), 0.95),
+      "--muted": hslToHex(hue, Math.min(0.2, backgroundSaturation * 0.62), 0.78),
+      "--faint": hslToHex(hue, Math.min(0.16, backgroundSaturation * 0.52), 0.64),
+      "--accent": hslToHex(hue, accentSaturation, accentLightness),
+      "--accent-text": hslToHex(hue, Math.min(0.4, accentSaturation * 0.62), 0.085),
+      "--danger": hslToHex(354, 0.74, 0.77),
+    };
+  }
+
+  function loadCoverImage(url) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.decoding = "async";
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Cover image failed to load"));
+      image.src = url;
+    });
+  }
+
+  function requestCoverPalette(url) {
+    if (coverPaletteCache.has(url)) return Promise.resolve(coverPaletteCache.get(url));
+    if (coverPaletteRequests.has(url)) return coverPaletteRequests.get(url);
+    const request = (async () => {
+      try {
+        const palette = analyzeCoverPalette(await loadCoverImage(url));
+        coverPaletteCache.set(url, palette);
+        return palette;
+      } finally {
+        coverPaletteRequests.delete(url);
+      }
+    })();
+    coverPaletteRequests.set(url, request);
+    return request;
+  }
+
+  function applyCoverPaletteVars(palette) {
+    const style = document.documentElement.style;
+    for (const name of COVER_PALETTE_VARS) {
+      if (palette[name]) style.setProperty(name, palette[name]);
+    }
+    signalColor = readSignalColor();
+    const meta = $('meta[name="theme-color"]');
+    if (meta && palette["--bg"]) meta.content = palette["--bg"];
+    startVisualizerLoop();
+  }
+
+  function clearCoverPaletteVars() {
+    const style = document.documentElement.style;
+    for (const name of COVER_PALETTE_VARS) style.removeProperty(name);
+  }
+
+  async function syncCoverPalette(url = currentTrack()?.coverUrl || "") {
+    const token = ++coverPaletteToken;
+    if (state.palette !== "cover" || !url) {
+      clearCoverPaletteVars();
+      return;
+    }
+    const cached = coverPaletteCache.get(url);
+    if (cached) {
+      applyCoverPaletteVars(cached);
+      return;
+    }
+    clearCoverPaletteVars();
+    try {
+      const palette = await requestCoverPalette(url);
+      if (token !== coverPaletteToken || state.palette !== "cover" || (currentTrack()?.coverUrl || "") !== url) return;
+      applyCoverPaletteVars(palette);
+    } catch {
+      // Keep the shipped cover-theme fallback when the image cannot be sampled.
+    }
+  }
+
   function applyAppearance() {
     const root = document.documentElement;
     root.dataset.palette = state.palette;
+    root.dataset.font = state.font;
     root.dataset.lyrics = state.lyricSize;
     root.classList.toggle("still", !state.animations);
     for (const button of palettes) {
       button.setAttribute("aria-pressed", String(button.dataset.palette === state.palette));
+    }
+    for (const button of fonts) {
+      button.setAttribute("aria-pressed", String(button.dataset.font === state.font));
     }
     for (const button of sizes) {
       button.setAttribute("aria-pressed", String(button.dataset.size === state.lyricSize));
@@ -376,8 +569,9 @@
     elements.motion.textContent = reducedMotion.matches ? "Анимации отключены в системе" : "Анимации";
     elements.motion.setAttribute("aria-checked", String(!prefersReducedMotion()));
     if (prefersReducedMotion()) trackMotion?.cancel();
+    void syncCoverPalette();
     const styles = getComputedStyle(root);
-    signalColor = styles.getPropertyValue("--accent").trim();
+    signalColor = readSignalColor();
     $('meta[name="theme-color"]').content = styles.getPropertyValue("--bg").trim();
     startVisualizerLoop();
     centerActiveLyric();
@@ -402,6 +596,7 @@
       const button = event.target.closest("button");
       if (button === motion) state.animations = !state.animations;
       else if (button?.dataset.palette) state.palette = button.dataset.palette;
+      else if (button?.dataset.font) state.font = button.dataset.font;
       else if (button?.dataset.size) state.lyricSize = button.dataset.size;
       else return;
       applyAppearance();
@@ -466,27 +661,34 @@
     ctx.clearRect(0, 0, width, height);
 
     if (state.visualizerMode === "bars") {
-      const barCount = Math.min(cinema ? 64 : 48, Math.max(1, Math.floor(width / 4)), audioEngine.peaks.length);
-      const gap = Math.max(2, Math.round(width * 0.004));
+      const barCount = Math.min(48, Math.max(1, Math.floor(width / 4)), audioEngine.peaks.length);
+      const gap = Math.max(2, Math.round(width * (cinema ? 0.006 : 0.004)));
       const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
-      const baseline = cinema ? Math.round(height * 0.7) : height - 3;
+      const baseline = cinema ? height - 1 : height - 3;
 
       if (playing && !reduced && audioEngine.initialized && audioEngine.analyser) {
         audioEngine.analyser.getByteFrequencyData(audioEngine.freqData);
       }
 
       ctx.fillStyle = signalColor;
-      ctx.globalAlpha = 0.12;
-      ctx.fillRect(0, baseline, width, 1);
+      if (!cinema) {
+        ctx.globalAlpha = 0.12;
+        ctx.fillRect(0, baseline, width, 1);
+      }
 
       const now = performance.now() / 1000;
+      const maxBarH = Math.max(4, cinema ? height - 5 : baseline - 5);
       for (let index = 0; index < barCount; index += 1) {
-        let level = 0.04;
+        let level = cinema
+          ? 0.12 + 0.13 * Math.abs(Math.sin(index * 0.37)) + 0.07 * Math.abs(Math.sin(index * 0.13 + 1.1))
+          : 0.04;
         if (playing && !reduced) {
           if (audioEngine.initialized && audioEngine.freqData) {
             const bin = Math.min(audioEngine.freqData.length - 1, Math.floor(index * (audioEngine.freqData.length * 0.72 / barCount)));
             const measured = (audioEngine.freqData[bin] || 0) / 255;
-            const subtleIdle = 0.05 + 0.04 * Math.abs(Math.sin(now * 2.2 + index * 0.35));
+            const subtleIdle = cinema
+              ? 0.16 + 0.08 * Math.abs(Math.sin(now * 2.2 + index * 0.35))
+              : 0.05 + 0.04 * Math.abs(Math.sin(now * 2.2 + index * 0.35));
             level = Math.max(measured, subtleIdle);
           } else {
             level = 0.08 + 0.22 * Math.abs(Math.sin(now * 3.1 + index * 0.42));
@@ -497,10 +699,16 @@
         const peak = level > prevPeak ? level : Math.max(level, prevPeak - 0.014);
         audioEngine.peaks[index] = peak;
 
-        const maxBarH = Math.max(4, baseline - 5);
         const barH = Math.max(2, Math.round(level * maxBarH));
         const x = Math.round(index * (barWidth + gap));
-        const y = baseline - barH;
+        const y = Math.max(0, baseline - barH);
+
+        if (cinema) {
+          const barW = Math.max(2, Math.floor(barWidth));
+          ctx.globalAlpha = 0.68 + Math.min(1, level * 1.4) * 0.32;
+          ctx.fillRect(x, y, barW, barH);
+          continue;
+        }
 
         ctx.globalAlpha = 0.55 + level * 0.45;
         ctx.fillRect(x, y, Math.max(2, Math.floor(barWidth)), barH);
@@ -509,12 +717,6 @@
           const peakY = Math.max(1, baseline - Math.round(peak * maxBarH) - 3);
           ctx.globalAlpha = 0.85;
           ctx.fillRect(x, peakY, Math.max(2, Math.floor(barWidth)), 2);
-        }
-
-        if (cinema) {
-          const mirrorH = Math.max(1, Math.round(barH * 0.32));
-          ctx.globalAlpha = 0.16;
-          ctx.fillRect(x, baseline + 2, Math.max(2, Math.floor(barWidth)), mirrorH);
         }
       }
       return;
@@ -578,16 +780,44 @@
   }
 
   /* ---- Cinema Fullscreen ---- */
+  function setCinemaUi(enabled) {
+    document.body.classList.toggle("cinema-mode", enabled);
+    if (enabled) {
+      window.clearTimeout(cinemaReturnTimer);
+      document.body.classList.remove("cinema-returning");
+    } else if (prefersReducedMotion()) {
+      window.clearTimeout(cinemaReturnTimer);
+      document.body.classList.remove("cinema-returning");
+    } else {
+      window.clearTimeout(cinemaReturnTimer);
+      document.body.classList.remove("cinema-returning");
+      void document.body.offsetWidth;
+      document.body.classList.add("cinema-returning");
+      cinemaReturnTimer = window.setTimeout(() => {
+        document.body.classList.remove("cinema-returning");
+      }, 480);
+    }
+    elements.fullscreenExit.hidden = !enabled;
+    elements.fullscreenToggle.classList.toggle("active", enabled);
+    elements.fullscreenToggle.setAttribute("aria-pressed", String(enabled));
+    elements.fullscreenToggle.title = enabled ? "Выйти из полноэкранного режима" : "Полноэкранный режим";
+    elements.fullscreenIcon.setAttribute("href", enabled ? "#i-fullscreen-exit" : "#i-fullscreen");
+    signalColor = readSignalColor();
+  }
+
   async function setCinemaMode(enabled) {
     const next = Boolean(enabled);
     if (state.cinemaMode === next) return;
     state.cinemaMode = next;
-    document.body.classList.toggle("cinema-mode", next);
-    elements.fullscreenExit.hidden = !next;
-    elements.fullscreenToggle.classList.toggle("active", next);
-    elements.fullscreenToggle.setAttribute("aria-pressed", String(next));
-    elements.fullscreenToggle.title = next ? "Выйти из полноэкранного режима" : "Полноэкранный режим";
-    elements.fullscreenIcon.setAttribute("href", next ? "#i-fullscreen-exit" : "#i-fullscreen");
+    if (next) {
+      setAppearanceOpen(false);
+      setFxOpen(false);
+    }
+    setCinemaUi(next);
+    window.requestAnimationFrame(() => {
+      resizeVisualizer();
+      centerActiveLyric();
+    });
 
     cinemaTransition = cinemaTransition.then(async () => {
       const desired = state.cinemaMode;
@@ -1172,7 +1402,7 @@
       ], { duration: 220, easing: "ease-out" });
     }
     updateMediaSession(track);
-    if (switchMobileView && shouldPlay) setMobileView("lyrics");
+    if (switchMobileView && shouldPlay) setMobileView("lyrics", false);
     if (shouldPlay) await playAudio();
   }
 
@@ -1426,6 +1656,12 @@
       if (!url) image.removeAttribute("src");
       image.hidden = !url;
     }
+    elements.cinemaBackdrop?.classList.toggle("has-cover", Boolean(url));
+    if (elements.cinemaBg) {
+      if (url && elements.cinemaBg.src !== url) elements.cinemaBg.src = url;
+      if (!url) elements.cinemaBg.removeAttribute("src");
+    }
+    void syncCoverPalette(url);
   }
 
   function setTrackCover(track, file, userChosen = false) {
@@ -1508,6 +1744,7 @@
     elements.lyricsTitle.textContent = title;
     elements.lyricsArtist.textContent = artist;
     elements.findLyrics.disabled = !track || state.findingLyrics;
+    elements.visualizerStrip.classList.toggle("is-empty", !track);
     document.title = track ? `${track.title} — slmr` : "slmr — веб-плеер";
     renderNowMeta();
     renderCover(track);
@@ -1719,13 +1956,13 @@
     });
   }
 
-  function setMobileView(view) {
+  function setMobileView(view, exitCinema = true) {
     const next = view === "lyrics" ? "lyrics" : "queue";
     document.body.dataset.mobileView = next;
     document.querySelectorAll("[data-view]").forEach((button) => {
       button.classList.toggle("active", button.dataset.view === next);
     });
-    if (state.cinemaMode) void setCinemaMode(false);
+    if (exitCinema && state.cinemaMode) void setCinemaMode(false);
     resizeVisualizer();
     centerActiveLyric();
   }
@@ -2048,12 +2285,7 @@
     document.addEventListener("fullscreenchange", () => {
       if (!document.fullscreenElement && state.cinemaMode) {
         state.cinemaMode = false;
-        document.body.classList.remove("cinema-mode");
-        elements.fullscreenExit.hidden = true;
-        elements.fullscreenToggle.classList.remove("active");
-        elements.fullscreenToggle.setAttribute("aria-pressed", "false");
-        elements.fullscreenToggle.title = "Полноэкранный режим";
-        elements.fullscreenIcon.setAttribute("href", "#i-fullscreen");
+        setCinemaUi(false);
         window.requestAnimationFrame(() => { resizeVisualizer(); centerActiveLyric(); });
       }
     });

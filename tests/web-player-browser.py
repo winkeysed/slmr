@@ -1,7 +1,9 @@
 """End-to-end checks for dist/index.html with local WAV/LRC fixtures."""
 from pathlib import Path
 import io
+import struct
 import wave
+import zlib
 
 from playwright.sync_api import sync_playwright
 
@@ -26,6 +28,31 @@ def wav_seconds(seconds: int) -> bytes:
         output.setframerate(8000)
         output.writeframes(b"\x00\x00" * 8000 * seconds)
     return buffer.getvalue()
+
+
+def cover_png(width: int = 32, height: int = 32) -> bytes:
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for x in range(width):
+            rows.extend((
+                40 + (180 * x) // (width - 1),
+                90 + (40 * y) // (height - 1),
+                220 - (170 * x) // (width - 1),
+            ))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data)) + tag + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(rows)))
+        + chunk(b"IEND", b"")
+    )
 
 
 def wait_for_active_lyric_centered(page) -> None:
@@ -305,12 +332,88 @@ def check_appearance_and_seek(browser, errors) -> None:
     page.wait_for_function("window.plays === 1")
     toggle.click()
     assert panel.locator("[data-palette=mono]").get_attribute("aria-pressed") == "true"
+    assert page.locator("html").get_attribute("data-font") == "medeo"
+    assert panel.locator("[data-font=medeo]").get_attribute("aria-pressed") == "true"
+
+    def root_var(name: str) -> str:
+        return page.evaluate(
+            "name => getComputedStyle(document.documentElement).getPropertyValue(name).trim()",
+            name,
+        )
+
+    panel.locator("[data-palette=cover]").click()
+    assert page.locator("html").get_attribute("data-palette") == "cover"
+    assert page.evaluate("document.documentElement.style.getPropertyValue('--bg')") == ""
+    assert root_var("--bg") == "#101116"
+
+    page.locator("#cover-input").set_input_files({
+        "name": "cover.png", "mimeType": "image/png", "buffer": cover_png(),
+    })
+    page.wait_for_function("document.documentElement.style.getPropertyValue('--bg') !== ''")
+    sampled = page.evaluate("""() => {
+      const style = document.documentElement.style;
+      const computed = getComputedStyle(document.documentElement);
+      return {
+        inlineBg: style.getPropertyValue('--bg').trim(),
+        bg: computed.getPropertyValue('--bg').trim(),
+        accent: computed.getPropertyValue('--accent').trim(),
+        meta: document.querySelector('meta[name="theme-color"]').content,
+        cover: document.querySelector('#now-cover').getAttribute('src') || '',
+      };
+    }""")
+    assert sampled["cover"].startswith("blob:")
+    assert sampled["inlineBg"].startswith("#") and len(sampled["inlineBg"]) == 7
+    assert sampled["inlineBg"] != "#101116"
+    assert sampled["bg"] == sampled["inlineBg"]
+    assert sampled["meta"] == sampled["inlineBg"]
+    for name in ("--panel", "--text", "--muted", "--accent", "--accent-text"):
+        assert page.evaluate(
+            "name => document.documentElement.style.getPropertyValue(name).trim()",
+            name,
+        ).startswith("#")
+
     colors = set()
     for key in ("mono", "paper", "sunset", "mint"):
         panel.locator(f"[data-palette={key}]").click()
         assert page.locator("html").get_attribute("data-palette") == key
-        colors.add(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--accent')"))
+        assert page.evaluate("document.documentElement.style.getPropertyValue('--bg')") == ""
+        colors.add(root_var("--accent"))
     assert len(colors) == 4
+
+    panel.locator("[data-palette=cover]").click()
+    page.wait_for_function("document.documentElement.style.getPropertyValue('--bg') !== ''")
+    assert root_var("--bg") == sampled["inlineBg"]
+
+    fonts = {
+        "medeo": "Medeo Sans",
+        "inter": "Inter",
+        "onest": "Onest",
+        "unbounded": "Unbounded",
+        "golos": "Golos Text",
+        "playfair": "Playfair Display",
+        "caveat": "Caveat",
+        "jetbrains": "JetBrains Mono",
+        "pixel": "Pixelify Sans",
+    }
+    for key, family in fonts.items():
+        panel.locator(f"[data-font={key}]").click()
+        assert page.locator("html").get_attribute("data-font") == key
+        assert panel.locator(f"[data-font={key}]").get_attribute("aria-pressed") == "true"
+        assert panel.locator("[data-font][aria-pressed=true]").count() == 1
+        assert page.evaluate(
+            """async (family) => {
+              await document.fonts.load(`16px "${family}"`, "Aa");
+              return document.fonts.check(`16px "${family}"`);
+            }""",
+            family,
+        )
+        title_font = page.locator("#lyrics-track-title").evaluate("el => getComputedStyle(el).fontFamily")
+        assert family in title_font, (key, title_font)
+    panel.locator("[data-font=onest]").click()
+    assert page.evaluate("JSON.parse(localStorage.getItem('slmr-web-settings-v1')).font") == "onest"
+    panel.locator("[data-palette=mint]").click()
+    assert page.evaluate("document.documentElement.style.getPropertyValue('--bg')") == ""
+
     size = "el => parseFloat(getComputedStyle(el).fontSize)"
     row = page.locator(".lyric-line.active")
     initial = row.evaluate(size)
@@ -331,9 +434,12 @@ def check_appearance_and_seek(browser, errors) -> None:
     assert page.locator(".launch-mark").is_hidden()
     assert page.locator("html").get_attribute("data-palette") == "mint"
     assert page.locator("html").get_attribute("data-lyrics") == "large"
+    assert page.locator("html").get_attribute("data-font") == "onest"
+    assert "Onest" in page.locator("#lyrics-track-title").evaluate("el => getComputedStyle(el).fontFamily")
     page.set_viewport_size({"width": 320, "height": 640})
     toggle.click()
     assert panel.evaluate("p => p.getBoundingClientRect().left >= 0 && p.scrollWidth <= p.clientWidth")
+    assert panel.locator("[data-font=onest]").get_attribute("aria-pressed") == "true"
     motion = page.locator("#motion")
     assert motion.get_attribute("aria-checked") == "false"
     motion.click()
@@ -345,7 +451,7 @@ def check_appearance_and_seek(browser, errors) -> None:
     page.mouse.click(10, 450)
     assert panel.is_hidden()
     page.close()
-    print("PASS: four themes, uninterrupted playback, lyric sizes, motion controls and persistence")
+    print("PASS: five themes, cover palette, offline fonts, lyric sizes, motion controls and persistence")
 
 
 def main() -> None:

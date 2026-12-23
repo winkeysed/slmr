@@ -10,6 +10,10 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body class="launching" data-mobile-view="queue">
+  <div class="cinema-backdrop" id="cinema-backdrop" aria-hidden="true">
+    <img id="cinema-bg" alt="">
+  </div>
+
   <svg class="sprite" aria-hidden="true">
     <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></symbol>
     <symbol id="i-preview" viewBox="0 0 96 32">
@@ -42,6 +46,7 @@
     <symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 18v-5M9 18V8M13 18v-8M17 18V6M21 18v-4"/></symbol>
     <symbol id="i-fullscreen" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
     <symbol id="i-fullscreen-exit" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   </svg>
 
   <div class="window-resize resize-n" data-resize-direction="North" aria-hidden="true"></div>
@@ -101,6 +106,41 @@
       <button type="button" data-palette="sunset" aria-pressed="false">
         <svg aria-hidden="true" viewBox="0 0 96 32"><use href="#i-preview"/></svg>Закат
       </button>
+      <button type="button" data-palette="cover" aria-pressed="false">
+        <svg aria-hidden="true" viewBox="0 0 96 32"><use href="#i-preview"/></svg>Под обложку трека
+      </button>
+    </div>
+    <div class="appearance-block">
+      <span class="appearance-block-title">Шрифт</span>
+      <div class="fonts" role="group" aria-label="Шрифт плеера">
+        <button type="button" data-font="medeo" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Medeo Sans</span>
+        </button>
+        <button type="button" data-font="inter" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Inter</span>
+        </button>
+        <button type="button" data-font="onest" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Onest</span>
+        </button>
+        <button type="button" data-font="unbounded" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Unbounded</span>
+        </button>
+        <button type="button" data-font="golos" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Golos Text</span>
+        </button>
+        <button type="button" data-font="playfair" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Playfair Display</span>
+        </button>
+        <button type="button" data-font="caveat" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Caveat</span>
+        </button>
+        <button type="button" data-font="jetbrains" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">JetBrains Mono</span>
+        </button>
+        <button type="button" data-font="pixel" aria-pressed="false">
+          <span class="font-sample" aria-hidden="true">Аа</span><span class="font-name">Pixelify Sans</span>
+        </button>
+      </div>
     </div>
     <div class="appearance-row">
       <span>Размер текста песни</span>
@@ -160,8 +200,8 @@
     </aside>
 
     <section class="lyrics-panel" id="lyrics-panel" aria-label="Текст текущего трека">
-      <button class="cinema-exit" id="fullscreen-exit" type="button" title="Выйти из полноэкранного режима" aria-label="Выйти из полноэкранного режима" hidden>
-        <svg><use href="#i-fullscreen-exit"/></svg><span>Выйти</span>
+      <button class="cinema-exit" id="fullscreen-exit" type="button" title="Выйти из полноэкранного режима (Esc)" aria-label="Выйти из полноэкранного режима" hidden>
+        <svg><use href="#i-chevron-down"/></svg><span>Выйти</span>
       </button>
 
       <header class="now-header">

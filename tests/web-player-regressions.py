@@ -64,6 +64,29 @@ Document.prototype.exitFullscreen = function exitFullscreen() {
 };
 """
 
+NATIVE_FULLSCREEN_MOCK = r"""
+window.__fullscreenCalls = [];
+window.__tauriFullscreen = false;
+window.__TAURI__ = {
+  window: {
+    getCurrentWindow: () => ({
+      setFullscreen: (value) => {
+        window.__fullscreenCalls.push(value);
+        window.__tauriFullscreen = value;
+        return Promise.resolve();
+      },
+      isMaximized: () => Promise.resolve(false),
+      close: () => Promise.resolve(),
+      minimize: () => Promise.resolve(),
+      toggleMaximize: () => Promise.resolve(),
+      startDragging: () => Promise.resolve(),
+      startResizeDragging: () => Promise.resolve(),
+    }),
+  },
+};
+"""
+
+
 class PlayerRegressions(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -203,6 +226,77 @@ class PlayerRegressions(unittest.TestCase):
             "JSON.parse(localStorage.getItem('slmr-web-settings-v1')).fx"
         )
         self.assertFalse(any(saved_fx[key] for key in ["reverb", "bass", "lofi", "pan8d"]))
+        self.assertEqual(self.errors, [])
+
+    def test_fullscreen_survives_track_switch(self) -> None:
+        self.open_player(FULLSCREEN_MOCK)
+        self.import_files([
+            {"name": "First (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+            {"name": "First (Artist).lrc", "mimeType": "text/plain", "buffer": b"[00:00.00]First line\n"},
+            {"name": "Second (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+            {"name": "Second (Artist).lrc", "mimeType": "text/plain", "buffer": b"[00:00.00]Second line\n"},
+        ])
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
+        self.page.locator("#fullscreen-toggle").click()
+        self.page.wait_for_function("typeof window.__resolveFullscreenEnter === 'function'")
+        self.page.evaluate("window.__resolveFullscreenEnter()")
+        self.page.wait_for_function("document.body.classList.contains('cinema-mode')")
+        self.page.wait_for_function("document.fullscreenElement !== null")
+        self.page.locator("#next").click()
+        self.page.wait_for_function("document.querySelector('#lyrics-track-title').textContent === 'Second'")
+        self.assertTrue(self.page.locator("body").evaluate("body => body.classList.contains('cinema-mode')"))
+        self.assertIsNotNone(self.page.evaluate("document.fullscreenElement"))
+        self.assertTrue(self.page.locator("#fullscreen-exit").is_visible())
+        self.assertTrue(self.page.locator("#lyrics-scroll").is_visible())
+        self.assertEqual(self.page.locator("#lyrics-track-artist").inner_text(), "Artist")
+        self.assertEqual(self.page.evaluate("window.__fullscreenExitCalls"), 0)
+        self.assertEqual(self.errors, [])
+
+    def test_native_fullscreen_survives_track_switch(self) -> None:
+        self.open_player(NATIVE_FULLSCREEN_MOCK)
+        self.import_files([
+            {"name": "First (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+            {"name": "Second (Artist).wav", "mimeType": "audio/wav", "buffer": wav_bytes()},
+        ])
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
+        self.page.locator("#fullscreen-toggle").click()
+        self.page.wait_for_function("document.body.classList.contains('cinema-mode')")
+        self.page.wait_for_function("window.__tauriFullscreen === true")
+        self.page.locator("#next").click()
+        self.page.wait_for_function("document.querySelector('#lyrics-track-title').textContent === 'Second'")
+        self.assertTrue(self.page.locator("body").evaluate("body => body.classList.contains('cinema-mode')"))
+        self.assertTrue(self.page.locator("#fullscreen-exit").is_visible())
+        self.assertTrue(self.page.evaluate("window.__tauriFullscreen"))
+        self.assertEqual(self.page.evaluate("window.__fullscreenCalls"), [True])
+        self.page.locator("#fullscreen-exit").click()
+        self.page.wait_for_function("window.__tauriFullscreen === false")
+        self.assertFalse(self.page.locator("body").evaluate("body => body.classList.contains('cinema-mode')"))
+        self.assertEqual(self.errors, [])
+
+    def test_fullscreen_reduced_motion_skips_return_animation(self) -> None:
+        self.page.emulate_media(reduced_motion="reduce")
+        self.open_player(FULLSCREEN_MOCK)
+        self.page.locator("#fullscreen-toggle").click()
+        self.page.wait_for_function("typeof window.__resolveFullscreenEnter === 'function'")
+        self.page.evaluate("window.__resolveFullscreenEnter()")
+        self.page.wait_for_function("document.body.classList.contains('cinema-mode')")
+        self.page.locator("#fullscreen-exit").click()
+        self.assertFalse(self.page.locator("body").evaluate(
+            "body => body.classList.contains('cinema-mode') || body.classList.contains('cinema-returning')"
+        ))
+        self.page.wait_for_function("!document.fullscreenElement")
+        self.assertTrue(self.page.locator("#fullscreen-exit").is_hidden())
+        self.assertEqual(self.page.evaluate("window.__fullscreenExitCalls"), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_invalid_saved_appearance_falls_back(self) -> None:
+        self.open_player("""
+            localStorage.setItem('slmr-web-settings-v1', JSON.stringify({
+                palette: 'unknown', font: 'unknown',
+            }));
+        """)
+        self.assertEqual(self.page.locator("html").get_attribute("data-palette"), "mono")
+        self.assertEqual(self.page.locator("html").get_attribute("data-font"), "medeo")
         self.assertEqual(self.errors, [])
 
     def test_fullscreen_exit_wins_over_pending_enter(self) -> None:

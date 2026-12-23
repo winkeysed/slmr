@@ -128,3 +128,27 @@ test("native CSP allows Tauri IPC and LRCLIB", () => {
   assert.ok(csp.includes("http://ipc.localhost"));
   assert.ok(csp.includes("https://lrclib.net"));
 });
+
+
+test("appearance fonts are bundled locally for offline use", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const dist = path.join(__dirname, "..", "dist");
+  const html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(dist, "app.css"), "utf8");
+  const keys = [...html.matchAll(/data-font="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(keys, [
+    "medeo", "inter", "onest", "unbounded", "golos",
+    "playfair", "caveat", "jetbrains", "pixel",
+  ]);
+  for (const key of keys) {
+    assert.match(css, new RegExp(`html\\[data-font="${key}"\\]`));
+  }
+  const files = [...css.matchAll(/url\("(assets\/fonts\/[^"]+\.woff2)"\)/g)]
+    .map((match) => match[1]);
+  assert.ok(files.length >= 19);
+  for (const file of files) {
+    assert.ok(fs.existsSync(path.join(dist, file)), file);
+  }
+  assert.doesNotMatch(css, /url\(["']?https?:\/\//i);
+});
