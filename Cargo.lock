@@ -3371,7 +3371,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slmm-app"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "slmm-audio",
  "slmm-core",
@@ -3382,7 +3382,7 @@ dependencies = [
 
 [[package]]
 name = "slmm-audio"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "rodio",
  "slmm-core",
@@ -3391,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "slmm-core"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -3400,7 +3400,7 @@ dependencies = [
 
 [[package]]
 name = "slmm-net"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "reqwest 0.12.28",
  "slmm-core",
@@ -3410,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "slmm-sources"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "slmm-ui"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "crossterm",
  "insta",
@@ -3432,7 +3432,7 @@ dependencies = [
 
 [[package]]
 name = "slmm-webview"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "serde",
  "serde_json",
