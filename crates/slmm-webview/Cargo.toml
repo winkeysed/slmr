@@ -14,7 +14,7 @@ path = "src/main.rs"
 serde.workspace = true
 serde_json.workspace = true
 slmm-net = { path = "../slmm-net" }
-tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "dynamic-acl"] }
 tauri-plugin-dialog = { version = "2" }
 
 [build-dependencies]
