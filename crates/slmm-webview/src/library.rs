@@ -70,11 +70,11 @@ impl CoverState {
             .map_err(|_| io::Error::other("Cover state is unavailable"))
     }
 
-    fn is_user_chosen(&self, track_path: &str) -> io::Result<bool> {
+    pub(crate) fn is_user_chosen(&self, track_path: &str) -> io::Result<bool> {
         Ok(self.lock()?.contains(track_path))
     }
 
-    fn attach_user_cover(
+    pub(crate) fn attach_user_cover(
         &self,
         library: &Library,
         source_path: &str,
@@ -86,7 +86,7 @@ impl CoverState {
         Ok(entry)
     }
 
-    fn write_fetched_cover(
+    pub(crate) fn write_fetched_cover(
         &self,
         library: &Library,
         track_path: &str,
@@ -103,17 +103,22 @@ impl CoverState {
     }
 }
 
-struct Library {
+#[derive(Clone)]
+pub(crate) struct Library {
     root: PathBuf,
 }
 
 impl Library {
-    fn managed() -> io::Result<Self> {
+    pub(crate) fn managed() -> io::Result<Self> {
         Ok(Self::at(default_library_root()?))
     }
 
-    fn at(root: PathBuf) -> Self {
+    pub(crate) fn at(root: PathBuf) -> Self {
         Self { root }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     fn create(&self) -> io::Result<()> {
@@ -122,7 +127,7 @@ impl Library {
 
     /// Возвращает список аудиофайлов из выбранных файлов и папок с
     /// предварительно разобранными названием и исполнителем.
-    fn inspect(&self, paths: Vec<String>) -> io::Result<Vec<ImportCandidate>> {
+    pub(crate) fn inspect(&self, paths: Vec<String>) -> io::Result<Vec<ImportCandidate>> {
         let mut files = Vec::new();
         for selected in paths {
             let source = PathBuf::from(selected);
@@ -164,7 +169,7 @@ impl Library {
         Ok(candidates)
     }
 
-    fn snapshot(&self) -> io::Result<LibrarySnapshot> {
+    pub(crate) fn snapshot(&self) -> io::Result<LibrarySnapshot> {
         self.create()?;
         self.migrate_legacy_layout()?;
         let mut paths = Vec::new();
@@ -181,7 +186,7 @@ impl Library {
         })
     }
 
-    fn import(&self, tracks: Vec<ImportTrackInput>) -> io::Result<LibrarySnapshot> {
+    pub(crate) fn import(&self, tracks: Vec<ImportTrackInput>) -> io::Result<LibrarySnapshot> {
         self.create()?;
         self.migrate_legacy_layout()?;
         for track in tracks {
@@ -346,13 +351,77 @@ impl Library {
         Ok(())
     }
 
-    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, path: &str) -> io::Result<Vec<u8>> {
         let relative = safe_relative_path(Path::new(path))?;
         let path = self.existing_file(relative)?;
         fs::read(path)
     }
 
-    fn write_sidecar(
+    /// Абсолютный путь к аудиофайлу библиотеки по его относительному пути.
+    pub(crate) fn audio_file_path(&self, track_path: &str) -> io::Result<PathBuf> {
+        let relative = safe_relative_path(Path::new(track_path))?;
+        if kind_for_path(&relative) != Some("audio") {
+            return Err(invalid_input(format!("Not an audio track: {track_path}")));
+        }
+        self.existing_file(relative)
+    }
+
+    pub(crate) fn find_cover_entry(&self, track_path: &str) -> io::Result<Option<LibraryEntry>> {
+        let stem = self.track_stem(track_path)?;
+        let mut candidates = Vec::new();
+        for extension in IMAGE_EXTENSIONS {
+            candidates.push(PathBuf::from(format!("{stem}.{extension}")));
+        }
+        for base in GENERIC_COVER_STEMS {
+            for extension in IMAGE_EXTENSIONS {
+                candidates.push(PathBuf::from(format!("{base}.{extension}")));
+            }
+        }
+        for relative in candidates {
+            let full = self.root.join(&relative);
+            match fs::symlink_metadata(&full) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(invalid_input("Library cover path is a symlink"));
+                }
+                Ok(metadata) if metadata.is_file() => return self.entry(&relative).map(Some),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn find_lyrics_entry(&self, track_path: &str) -> io::Result<Option<LibraryEntry>> {
+        let stem = self.track_stem(track_path)?;
+        for extension in LYRIC_EXTENSIONS {
+            let relative = PathBuf::from(SYNCED_DIRECTORY).join(format!("{stem}.{extension}"));
+            let full = self.root.join(&relative);
+            match fs::symlink_metadata(&full) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(invalid_input("Library lyric path is a symlink"));
+                }
+                Ok(metadata) if metadata.is_file() => return self.entry(&relative).map(Some),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn read_lyrics_entry(
+        &self,
+        track_path: &str,
+    ) -> io::Result<Option<(LibraryEntry, String)>> {
+        let Some(entry) = self.find_lyrics_entry(track_path)? else {
+            return Ok(None);
+        };
+        let bytes = self.read(&entry.path)?;
+        Ok(Some((entry, String::from_utf8_lossy(&bytes).into_owned())))
+    }
+
+    pub(crate) fn write_sidecar(
         &self,
         track_path: &str,
         contents: &str,
@@ -367,7 +436,7 @@ impl Library {
         self.entry(&sidecar)
     }
 
-    fn attach_sidecar(&self, source_path: &str, track_path: &str) -> io::Result<LibraryEntry> {
+    pub(crate) fn attach_sidecar(&self, source_path: &str, track_path: &str) -> io::Result<LibraryEntry> {
         self.create()?;
         let source = PathBuf::from(source_path);
         if kind_for_path(&source) != Some("lyrics") || !fs::metadata(&source)?.is_file() {
@@ -392,7 +461,7 @@ impl Library {
         self.entry(&sidecar)
     }
 
-    fn attach_cover(&self, source_path: &str, track_path: &str) -> io::Result<LibraryEntry> {
+    pub(crate) fn attach_cover(&self, source_path: &str, track_path: &str) -> io::Result<LibraryEntry> {
         self.create()?;
         let source = PathBuf::from(source_path);
         if kind_for_path(&source) != Some("image") || !fs::metadata(&source)?.is_file() {
@@ -417,7 +486,7 @@ impl Library {
         self.entry(&sidecar)
     }
 
-    fn write_cover_bytes(
+    pub(crate) fn write_cover_bytes(
         &self,
         track_path: &str,
         bytes: &[u8],
@@ -754,7 +823,7 @@ fn collect_supported_files(directory: &Path, output: &mut Vec<PathBuf>) -> io::R
     Ok(())
 }
 
-fn track_info_from_file_name(file_name: &str) -> (String, String) {
+pub(crate) fn track_info_from_file_name(file_name: &str) -> (String, String) {
     let stem = Path::new(file_name)
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
