@@ -16,6 +16,8 @@ serde_json.workspace = true
 slmm-core = { path = "../slmm-core" }
 slmm-net = { path = "../slmm-net" }
 slmm-sources = { path = "../slmm-sources" }
+# rodio (symphonia) не декодирует Opus. Чистый Rust: без C и CMake в сборке Windows.
+opus-pure = "0.2.7"
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3", "wav", "mp4", "vorbis", "flac"] }
 tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "dynamic-acl"] }
 tauri-plugin-dialog = { version = "2" }

@@ -53,6 +53,8 @@ pub struct PlayerSnapshot {
     pub duration_ms: Option<u64>,
     pub lyrics: Option<LyricsSnapshot>,
     pub finding_lyrics: bool,
+    /// Файл текущего трека ещё декодируется.
+    pub loading: bool,
     pub total_duration_ms: u64,
 }
 
@@ -64,6 +66,7 @@ pub struct ProgressEvent {
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub playing: bool,
+    pub loading: bool,
     pub active_line: Option<usize>,
 }
 
@@ -88,6 +91,18 @@ struct Track {
     cover_requested: bool,
 }
 
+/// Текущая загрузка: Play/Pause во время декодирования меняют только намерение.
+struct PendingLoad {
+    play: bool,
+}
+
+struct LoadJob {
+    generation: u64,
+    track_id: String,
+    track_path: String,
+    library: Library,
+}
+
 struct AppInner {
     library: Library,
     settings_store: SettingsStore,
@@ -101,6 +116,8 @@ struct AppInner {
     revision: u64,
     rng_state: u64,
     analyzer: SpectrumAnalyzer,
+    load_generation: u64,
+    pending_load: Option<PendingLoad>,
 }
 
 #[derive(Clone)]
@@ -124,6 +141,8 @@ enum FetchJob {
 pub struct AppService {
     inner: Arc<Mutex<AppInner>>,
     audio: AudioEngine,
+    /// Не больше одного декодирования сразу: быстрые переключения не копят память.
+    decode_gate: Arc<Mutex<()>>,
     handle: Option<tauri::AppHandle>,
     auto_fetch: bool,
 }
@@ -219,8 +238,14 @@ impl AppService {
         let library = Library::managed().map_err(|error| error.to_string())?;
         let settings = SettingsStore::managed();
         let service = Self::with_parts(library, settings, Some(handle), true);
-        service.refresh_library()?;
+        let job = service.merge_library()?;
         service.audio.start_device();
+        // Первый трек декодируется в фоне и не задерживает появление окна.
+        let loader = service.clone();
+        std::thread::spawn(move || {
+            loader.run_load(job);
+            loader.emit_state();
+        });
         Ok(service)
     }
 
@@ -249,8 +274,11 @@ impl AppService {
                 revision: 0,
                 rng_state,
                 analyzer: SpectrumAnalyzer::default(),
+                load_generation: 0,
+                pending_load: None,
             })),
             audio: AudioEngine::new(),
+            decode_gate: Arc::new(Mutex::new(())),
             handle,
             auto_fetch,
         };
@@ -314,11 +342,14 @@ impl AppService {
             .filter_map(|track| track.duration_ms)
             .fold(0u64, u64::saturating_add);
         let position_ms = self.audio.position_ms();
-        let duration_ms = self.audio.duration_ms();
         let current = inner
             .current_id
             .as_ref()
             .and_then(|id| inner.tracks.iter().find(|track| &track.id == id));
+        let duration_ms = self
+            .audio
+            .duration_ms()
+            .or_else(|| current.and_then(|track| track.duration_ms));
         let lyrics = current.and_then(|track| {
             let offset_ms = settings.offset_for(&path_stem(&track.path));
             track
@@ -332,11 +363,12 @@ impl AppService {
             muted: inner.muted,
             tracks,
             current_id: inner.current_id.clone(),
-            playing: self.audio.is_playing(),
+            playing: self.playing_locked(inner),
             position_ms,
             duration_ms,
             lyrics,
             finding_lyrics: inner.finding_lyrics,
+            loading: inner.pending_load.is_some(),
             total_duration_ms,
         }
     }
@@ -361,8 +393,12 @@ impl AppService {
             revision: inner.revision,
             current_id: inner.current_id.clone(),
             position_ms,
-            duration_ms: self.audio.duration_ms(),
-            playing: self.audio.is_playing(),
+            duration_ms: self
+                .audio
+                .duration_ms()
+                .or_else(|| current.and_then(|track| track.duration_ms)),
+            playing: self.playing_locked(inner),
+            loading: inner.pending_load.is_some(),
             active_line,
         }
     }
@@ -391,6 +427,10 @@ impl AppService {
         }
     }
 
+    fn visualizer_enabled(&self) -> bool {
+        lock(&self.inner).settings_store.settings().visualizer_mode != "off"
+    }
+
     pub fn visualizer_frame(&self) -> VisualizerFrame {
         let mut inner = lock(&self.inner);
         let samples = self.audio.visualizer_samples();
@@ -399,47 +439,116 @@ impl AppService {
         VisualizerFrame { spectrum, waveform }
     }
 
-    fn load_track_audio_locked(&self, inner: &mut AppInner, index: usize, playing: bool) {
-        let Some(track) = inner.tracks.get(index) else {
-            self.audio.load(None, false);
-            return;
-        };
-        let track_path = track.path.clone();
-        let result = inner
-            .library
-            .audio_file_path(&track_path)
-            .map_err(|error| error.to_string())
-            .and_then(|path| decode_audio_file(&path));
-        match result {
-            Ok(audio) => {
-                let duration = audio.duration_ms();
-                if let Some(track) = inner.tracks.get_mut(index) {
-                    track.duration_ms = Some(duration);
-                    track.error = false;
-                }
-                self.sync_audio_settings(inner);
-                self.audio.load(Some(Arc::new(audio)), playing);
-            }
-            Err(_) => {
-                if let Some(track) = inner.tracks.get_mut(index) {
-                    track.error = true;
-                }
-                self.sync_audio_settings(inner);
-                self.audio.load(None, false);
-            }
+    fn playing_locked(&self, inner: &AppInner) -> bool {
+        match &inner.pending_load {
+            Some(pending) => pending.play,
+            None => self.audio.is_playing(),
         }
     }
 
-    fn select_index_locked(&self, inner: &mut AppInner, index: usize, should_play: bool) {
-        let Some(track) = inner.tracks.get(index) else {
+    fn cancel_load_locked(&self, inner: &mut AppInner) {
+        inner.load_generation = inner.load_generation.wrapping_add(1);
+        inner.pending_load = None;
+        self.audio.load(None, false);
+    }
+
+    /// Останавливает прежний трек и готовит загрузку нового. Само декодирование
+    /// выполняет `run_load`, уже без блокировки состояния.
+    fn begin_load_locked(
+        &self,
+        inner: &mut AppInner,
+        index: usize,
+        play: bool,
+    ) -> Option<LoadJob> {
+        self.cancel_load_locked(inner);
+        let library = inner.library.clone();
+        let generation = inner.load_generation;
+        let track = inner.tracks.get_mut(index)?;
+        track.error = false;
+        let job = LoadJob {
+            generation,
+            track_id: track.id.clone(),
+            track_path: track.path.clone(),
+            library,
+        };
+        inner.pending_load = Some(PendingLoad { play });
+        Some(job)
+    }
+
+    fn run_load(&self, job: Option<LoadJob>) {
+        let Some(job) = job else {
             return;
         };
-        let id = track.id.clone();
+        // Интерфейс переключается сразу, не дожидаясь декодирования.
+        self.emit_state();
+        let _gate = lock(&self.decode_gate);
+        if lock(&self.inner).load_generation != job.generation {
+            return;
+        }
+        let result = job
+            .library
+            .audio_file_path(&job.track_path)
+            .map_err(|error| error.to_string())
+            .and_then(|path| decode_audio_file(&path));
+
+        let mut inner = lock(&self.inner);
+        if inner.load_generation != job.generation {
+            return;
+        }
+        let play = inner.pending_load.take().is_some_and(|pending| pending.play);
+        self.sync_audio_settings(&inner);
+        let track = inner
+            .tracks
+            .iter_mut()
+            .find(|track| track.id == job.track_id);
+        match result {
+            Ok(audio) => {
+                if let Some(track) = track {
+                    track.duration_ms = Some(audio.duration_ms());
+                    track.error = false;
+                }
+                self.audio.load(Some(Arc::new(audio)), play);
+            }
+            Err(_) => {
+                if let Some(track) = track {
+                    track.error = true;
+                }
+                self.audio.load(None, false);
+            }
+        }
+        inner.revision = inner.revision.wrapping_add(1);
+    }
+
+    fn set_playing_locked(&self, inner: &mut AppInner, playing: bool) -> Option<LoadJob> {
+        inner.revision = inner.revision.wrapping_add(1);
+        if let Some(pending) = inner.pending_load.as_mut() {
+            pending.play = playing;
+            return None;
+        }
+        if !playing || self.audio.duration_ms().is_some() {
+            self.audio.set_playing(playing);
+            return None;
+        }
+        // Прошлая загрузка не удалась: Play пробует открыть файл ещё раз.
+        let index = inner
+            .current_id
+            .as_ref()
+            .and_then(|id| inner.tracks.iter().position(|track| &track.id == id))?;
+        self.begin_load_locked(inner, index, true)
+    }
+
+    fn select_index_locked(
+        &self,
+        inner: &mut AppInner,
+        index: usize,
+        should_play: bool,
+    ) -> Option<LoadJob> {
+        let id = inner.tracks.get(index)?.id.clone();
         inner.lyric_request_generation = inner.lyric_request_generation.wrapping_add(1);
         inner.finding_lyrics = false;
         inner.current_id = Some(id);
         inner.revision = inner.revision.wrapping_add(1);
-        self.load_track_audio_locked(inner, index, should_play);
+        self.begin_load_locked(inner, index, should_play)
     }
 
     fn collect_fetch_jobs(&self, inner: &mut AppInner) -> Vec<FetchJob> {
@@ -474,7 +583,14 @@ impl AppService {
     /// Перечитывает библиотеку и сливает её с текущей очередью, сохраняя
     /// состояние уже добавленных треков.
     pub fn refresh_library(&self) -> Result<(), String> {
-        let jobs = {
+        let job = self.merge_library()?;
+        self.run_load(job);
+        self.emit_state();
+        Ok(())
+    }
+
+    fn merge_library(&self) -> Result<Option<LoadJob>, String> {
+        let (jobs, load) = {
             let mut inner = lock(&self.inner);
             let snapshot: LibrarySnapshot = inner
                 .library
@@ -527,32 +643,44 @@ impl AppService {
                 .current_id
                 .as_ref()
                 .is_some_and(|id| inner.tracks.iter().any(|track| &track.id == id));
+            let mut load = None;
             if !current_still_exists {
                 inner.current_id = None;
                 inner.lyric_request_generation = inner.lyric_request_generation.wrapping_add(1);
                 inner.finding_lyrics = false;
-                self.audio.load(None, false);
+                self.cancel_load_locked(&mut inner);
                 if !inner.tracks.is_empty() {
                     let index = old_current_index
                         .unwrap_or(0)
                         .min(inner.tracks.len().saturating_sub(1));
                     let id = inner.tracks[index].id.clone();
                     inner.current_id = Some(id);
-                    self.load_track_audio_locked(&mut inner, index, false);
+                    load = self.begin_load_locked(&mut inner, index, false);
                 }
             }
             inner.revision = inner.revision.wrapping_add(1);
-            self.collect_fetch_jobs(&mut inner)
+            (self.collect_fetch_jobs(&mut inner), load)
         };
         self.spawn_fetch_jobs(jobs);
-        self.emit_state();
-        Ok(())
+        Ok(load)
     }
 
     fn spawn_fetch_jobs(&self, jobs: Vec<FetchJob>) {
-        for job in jobs {
+        // Тексты и обложки идут двумя последовательными очередями: большая
+        // библиотека не создаёт сотни потоков и одновременных запросов.
+        let (lyrics, covers): (Vec<_>, Vec<_>) = jobs
+            .into_iter()
+            .partition(|job| matches!(job, FetchJob::Lyrics { .. }));
+        for queue in [lyrics, covers] {
+            if queue.is_empty() {
+                continue;
+            }
             let service = self.clone();
-            std::thread::spawn(move || service.run_fetch_job(job));
+            std::thread::spawn(move || {
+                for job in queue {
+                    service.run_fetch_job(job);
+                }
+            });
         }
     }
 
@@ -709,15 +837,15 @@ impl AppService {
             .iter()
             .position(|track| track.id == id)
             .ok_or_else(|| "Трек не найден в очереди".to_owned())?;
-        if inner.current_id.as_deref() == Some(id) {
-            if should_play {
-                self.audio.set_playing(true);
-                inner.revision = inner.revision.wrapping_add(1);
-            }
+        let job = if inner.current_id.as_deref() != Some(id) {
+            self.select_index_locked(&mut inner, index, should_play)
+        } else if should_play {
+            self.set_playing_locked(&mut inner, true)
         } else {
-            self.select_index_locked(&mut inner, index, should_play);
-        }
+            None
+        };
         drop(inner);
+        self.run_load(job);
         self.emit_state();
         self.emit_progress();
         Ok(self.snapshot())
@@ -728,13 +856,13 @@ impl AppService {
         if inner.tracks.is_empty() {
             return Err("Сначала добавьте музыку".to_owned());
         }
-        if inner.current_id.is_none() {
-            self.select_index_locked(&mut inner, 0, true);
+        let job = if inner.current_id.is_none() {
+            self.select_index_locked(&mut inner, 0, true)
         } else {
-            self.audio.set_playing(true);
-            inner.revision = inner.revision.wrapping_add(1);
-        }
+            self.set_playing_locked(&mut inner, true)
+        };
         drop(inner);
+        self.run_load(job);
         self.emit_state();
         self.emit_progress();
         Ok(self.snapshot())
@@ -742,8 +870,7 @@ impl AppService {
 
     pub fn pause(&self) -> Result<PlayerSnapshot, String> {
         let mut inner = lock(&self.inner);
-        self.audio.set_playing(false);
-        inner.revision = inner.revision.wrapping_add(1);
+        self.set_playing_locked(&mut inner, false);
         drop(inner);
         self.emit_state();
         self.emit_progress();
@@ -751,7 +878,8 @@ impl AppService {
     }
 
     pub fn toggle_play(&self) -> Result<PlayerSnapshot, String> {
-        if self.audio.is_playing() {
+        let playing = self.playing_locked(&lock(&self.inner));
+        if playing {
             self.pause()
         } else {
             self.play()
@@ -783,15 +911,16 @@ impl AppService {
             if inner.settings_store.settings().repeat == "all" || manual {
                 next_index = 0;
             } else {
-                self.audio.set_playing(false);
+                self.set_playing_locked(&mut inner, false);
                 drop(inner);
                 self.emit_state();
                 self.emit_progress();
                 return Ok(self.snapshot());
             }
         }
-        self.select_index_locked(&mut inner, next_index, true);
+        let job = self.select_index_locked(&mut inner, next_index, true);
         drop(inner);
+        self.run_load(job);
         self.emit_state();
         self.emit_progress();
         Ok(self.snapshot())
@@ -815,8 +944,9 @@ impl AppService {
             .and_then(|id| inner.tracks.iter().position(|track| &track.id == id))
             .unwrap_or(0);
         let previous_index = (current_index + len - 1) % len;
-        self.select_index_locked(&mut inner, previous_index, true);
+        let job = self.select_index_locked(&mut inner, previous_index, true);
         drop(inner);
+        self.run_load(job);
         self.emit_state();
         self.emit_progress();
         Ok(self.snapshot())
@@ -829,18 +959,20 @@ impl AppService {
         };
         inner.tracks.remove(index);
         let was_current = inner.current_id.as_deref() == Some(id);
+        let mut job = None;
         if was_current {
             inner.current_id = None;
             inner.lyric_request_generation = inner.lyric_request_generation.wrapping_add(1);
             inner.finding_lyrics = false;
-            self.audio.load(None, false);
+            self.cancel_load_locked(&mut inner);
             if !inner.tracks.is_empty() {
                 let next_index = index.min(inner.tracks.len() - 1);
-                self.select_index_locked(&mut inner, next_index, false);
+                job = self.select_index_locked(&mut inner, next_index, false);
             }
         }
         inner.revision = inner.revision.wrapping_add(1);
         drop(inner);
+        self.run_load(job);
         self.emit_state();
         self.emit_progress();
         Ok(self.snapshot())
@@ -852,7 +984,7 @@ impl AppService {
         inner.current_id = None;
         inner.lyric_request_generation = inner.lyric_request_generation.wrapping_add(1);
         inner.finding_lyrics = false;
-        self.audio.load(None, false);
+        self.cancel_load_locked(&mut inner);
         inner.revision = inner.revision.wrapping_add(1);
         drop(inner);
         self.emit_state();
@@ -1245,8 +1377,9 @@ impl AppService {
     /// Часы плеера: продвигает позицию без аудиоустройства и обрабатывает
     /// окончание трека (повтор, авто-переход, остановка в конце очереди).
     pub fn tick(&self, elapsed: Duration) {
-        let (state_changed, progress) = {
+        let (state_changed, job) = {
             let mut inner = lock(&self.inner);
+            let mut job = None;
             self.audio.advance_without_device(elapsed);
             let mut state_changed = false;
             if self.audio.is_finished() {
@@ -1283,41 +1416,50 @@ impl AppService {
                             }
                         }
                         if next != usize::MAX {
-                            self.select_index_locked(&mut inner, next, true);
+                            job = self.select_index_locked(&mut inner, next, true);
                             state_changed = true;
                         }
                     }
                 }
             }
-            let progress = self.build_progress(&inner);
-            (state_changed, progress)
+            if state_changed {
+                inner.revision = inner.revision.wrapping_add(1);
+            }
+            (state_changed, job)
         };
+        self.run_load(job);
         if state_changed {
             self.emit_state();
         }
-        if let Some(handle) = &self.handle {
-            let _ = handle.emit("player-progress", &progress);
+        // На паузе WebView не будим: позиция не меняется.
+        if state_changed || self.audio.is_playing() {
+            self.emit_progress();
         }
     }
 
-    /// Запускает фоновый цикл: 10 Гц прогресс/переходы и ~30 Гц кадры
+    /// Запускает фоновый цикл: 20 Гц прогресс/переходы и ~30 Гц кадры
     /// визуализатора, пока идёт воспроизведение.
     pub fn start_background_loop(&self) {
         let ticker = self.clone();
         std::thread::spawn(move || {
             let mut last = std::time::Instant::now();
             loop {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(50));
                 let now = std::time::Instant::now();
                 let elapsed = now.duration_since(last);
-                last = now;
                 ticker.tick(elapsed);
+                // Время декодирования следующего трека не считается проигранным.
+                last = if now.elapsed() > Duration::from_millis(50) {
+                    std::time::Instant::now()
+                } else {
+                    now
+                };
             }
         });
         let visual = self.clone();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(33));
-            if visual.audio.is_playing() {
+            if visual.audio.is_playing() && visual.visualizer_enabled() {
                 if let Some(handle) = &visual.handle {
                     let frame = visual.visualizer_frame();
                     let _ = handle.emit("player-visualizer", &frame);
@@ -2005,5 +2147,62 @@ mod tests {
         let frame = service.visualizer_frame();
         assert_eq!(frame.spectrum.len(), crate::dsp::SPECTRUM_BINS);
         assert_eq!(frame.waveform.len(), crate::dsp::WAVEFORM_SAMPLES);
+    }
+
+    #[test]
+    fn pause_and_newer_selection_win_over_a_pending_load() {
+        let env = TestEnvironment::new("pending-load");
+        env.write_wav("One.wav", 0.2, 8_000);
+        env.write_wav("Two.wav", 0.2, 8_000);
+        let service = env.service_with_settings();
+
+        let stale = {
+            let mut inner = lock(&service.inner);
+            service.select_index_locked(&mut inner, 0, true)
+        };
+        assert!(service.snapshot().loading);
+        assert!(service.snapshot().playing);
+        let current = {
+            let mut inner = lock(&service.inner);
+            service.select_index_locked(&mut inner, 1, true)
+        };
+        service.run_load(stale);
+        assert!(service.snapshot().loading, "stale decode must be ignored");
+
+        service.pause().unwrap();
+        service.run_load(current);
+        let snapshot = service.snapshot();
+        assert!(!snapshot.loading);
+        assert!(!snapshot.playing);
+        assert_eq!(snapshot.current_id, Some(snapshot.tracks[1].id.clone()));
+        assert_eq!(snapshot.duration_ms, Some(200));
+        assert!(service.toggle_play().unwrap().playing);
+    }
+
+    #[test]
+    fn broken_file_is_marked_and_play_retries_it() {
+        let env = TestEnvironment::new("broken");
+        env.write_file("Broken.wav", b"not audio");
+        let service = env.service_with_settings();
+        assert!(service.snapshot().tracks[0].error);
+        let failed = service.play().unwrap();
+        assert!(!failed.playing && !failed.loading && failed.tracks[0].error);
+        env.write_wav("Broken.wav", 0.2, 8_000);
+        let recovered = service.play().unwrap();
+        assert!(recovered.playing && !recovered.tracks[0].error);
+    }
+
+    #[test]
+    fn legacy_offsets_are_imported_through_the_settings_patch() {
+        let env = TestEnvironment::new("legacy-offsets");
+        env.write_wav("Song.wav", 0.2, 8_000);
+        let service = env.service_with_settings();
+        let patch: SettingsPatch =
+            serde_json::from_str(r#"{"volume":0.5,"offsets":{"song":300,"far":90000}}"#).unwrap();
+        service.patch_settings(patch).unwrap();
+        let reloaded = SettingsStore::load(env.settings_path.clone());
+        assert_eq!(reloaded.settings().offset_for("song"), 300);
+        assert_eq!(reloaded.settings().offset_for("far"), 60_000);
+        assert!((reloaded.settings().volume - 0.5).abs() < 1e-5);
     }
 }

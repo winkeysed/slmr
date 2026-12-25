@@ -9,6 +9,7 @@ mod covers;
 mod dsp;
 mod library;
 mod lyrics;
+mod opus;
 mod settings;
 
 use app::AppService;

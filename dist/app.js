@@ -1,4 +1,5 @@
-/* Автономный локальный плеер: файлы, Web Audio FX и визуализатор. */
+/* Интерфейс плеера. В приложении звук, очередь, эффекты и анализ считает Rust,
+   а WebView показывает его состояние. В обычном браузере работает Web Audio. */
 (() => {
   "use strict";
 
@@ -8,7 +9,8 @@
   } = window.SlmrCore;
 
   const $ = (selector) => document.querySelector(selector);
-  const audio = $("#audio");
+  const native = window.__TAURI__?.core?.isTauri?.() ? window.__TAURI__ : null;
+  const audio = native ? createNativeAudio() : $("#audio");
   const elements = {
     appearance: $("#appearance"), appearanceToggle: $("#appearance-toggle"), motion: $("#motion"),
     cinemaBackdrop: $("#cinema-backdrop"), cinemaBg: $("#cinema-bg"),
@@ -51,7 +53,7 @@
   const coverImages = [...document.querySelectorAll(".cover-image")];
   const coverInput = $("#cover-input");
   const STORAGE_KEY = "slmr-web-settings-v1";
-  const native = window.__TAURI__?.core?.isTauri?.() ? window.__TAURI__ : null;
+  const NATIVE_SETTINGS_KEY = "slmr-web-settings-in-rust";
   const droppedPaths = new WeakMap();
   const queueRows = new Map();
   const SPEED_UP = 1.25;
@@ -124,6 +126,7 @@
   };
 
   function savePreferences() {
+    if (native) saveNativeSettings();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         palette: state.palette,
@@ -164,6 +167,255 @@
     input.style.setProperty("--range-progress", `${percent}%`);
   }
 
+  /* ---- Rust backend bridge ---- */
+  const nativeSlots = new Map();
+  let nativeReady = false;
+  let nativeRevision = -1;
+  let nativeTracksKey = "";
+  let nativeLyricsKey = "";
+
+  function createNativeAudio() {
+    // Нужная интерфейсу часть HTMLMediaElement поверх состояния из Rust.
+    // Между событиями позиция досчитывается по часам.
+    class NativeAudio extends EventTarget {
+      #position = 0;
+      #at = 0;
+      #rate = 1;
+      #playing = false;
+      #loading = false;
+      duration = Number.NaN;
+      ended = false;
+      volume = 0.8;
+      muted = false;
+      activeLine = -1;
+
+      get paused() { return !this.#playing; }
+      get currentTime() {
+        const elapsed = this.#playing && !this.#loading ? (performance.now() - this.#at) / 1000 * this.#rate : 0;
+        const value = this.#position + elapsed;
+        return Number.isFinite(this.duration) ? Math.min(this.duration, value) : value;
+      }
+      set currentTime(value) {
+        this.#move(Math.max(0, value));
+        void nativeLatest("player_seek_ms", { positionMs: Math.round(this.#position * 1000) });
+      }
+      get playbackRate() { return this.#rate; }
+      set playbackRate(value) {
+        this.#move(this.currentTime);
+        this.#rate = value;
+      }
+      play() { return nativeCall("player_play"); }
+      pause() { if (this.#playing) void nativeCall("player_pause"); }
+      sync({ playing, loading, positionMs, durationMs, activeLine }) {
+        const changed = playing !== this.#playing;
+        const seeking = nativeSlots.has("player_seek_ms");
+        this.#move(seeking ? this.currentTime : positionMs / 1000);
+        this.#playing = playing;
+        this.#loading = loading;
+        this.duration = durationMs == null ? Number.NaN : durationMs / 1000;
+        if (!seeking) this.activeLine = activeLine ?? -1;
+        if (changed) this.dispatchEvent(new Event(playing ? "play" : "pause"));
+      }
+      #move(value) {
+        this.#position = value;
+        this.#at = performance.now();
+      }
+    }
+    return new NativeAudio();
+  }
+
+  async function nativeCall(command, args = {}) {
+    try {
+      return await native.core.invoke(command, args);
+    } catch (error) {
+      nativeError(error);
+      return null;
+    }
+  }
+
+  // Ползунки шлют только последнее значение, пока предыдущая команда выполняется.
+  async function nativeLatest(command, args) {
+    if (nativeSlots.has(command)) {
+      nativeSlots.set(command, args);
+      return;
+    }
+    nativeSlots.set(command, null);
+    for (let next = args; next; next = nativeSlots.get(command)) {
+      nativeSlots.set(command, null);
+      await nativeCall(command, next);
+    }
+    nativeSlots.delete(command);
+  }
+
+  // Один вид для локальных и пришедших настроек: f32 из Rust округляются.
+  function nativeSettings(source, volume, muted) {
+    const tidy = (value) => Math.round(Number(value) * 10_000) / 10_000;
+    const offsets = Object.entries(source.offsets)
+      .map(([key, value]) => [key, Math.round(Number(value))])
+      .filter(([, value]) => Number.isFinite(value) && value !== 0)
+      .sort(([left], [right]) => (left < right ? -1 : 1));
+    return {
+      palette: source.palette,
+      font: source.font,
+      lyricSize: source.lyricSize,
+      animations: source.animations,
+      volume: tidy(volume),
+      muted,
+      shuffle: source.shuffle,
+      repeat: source.repeat,
+      speed: tidy(source.speed),
+      offsets: Object.fromEntries(offsets),
+      visualizerMode: source.visualizerMode,
+      fx: {
+        reverb: source.fx.reverb,
+        reverbMix: tidy(source.fx.reverbMix),
+        bass: source.fx.bass,
+        bassGain: tidy(source.fx.bassGain),
+        lofi: source.fx.lofi,
+        pan8d: source.fx.pan8d,
+      },
+    };
+  }
+
+  function saveNativeSettings() {
+    // До первого снимка нельзя затирать настройки, сохранённые в Rust.
+    if (!nativeReady) return;
+    void nativeLatest("player_patch_settings", { patch: nativeSettings(state, audio.volume, audio.muted) });
+  }
+
+  function applyNativeSettings(snapshot) {
+    const next = nativeSettings(snapshot.settings, snapshot.settings.volume, snapshot.muted);
+    if (JSON.stringify(next) === JSON.stringify(nativeSettings(state, audio.volume, audio.muted))) return;
+    const { volume, muted, visualizerMode, ...rest } = next;
+    Object.assign(state, rest);
+    audio.volume = volume;
+    audio.muted = muted;
+    applyAppearance();
+    applyPlaybackRate();
+    updateVolumeUI();
+    if (state.visualizerMode !== visualizerMode) setVisualizerMode(visualizerMode);
+  }
+
+  function mergeNativeTracks(snapshot) {
+    const previous = state.tracksById;
+    state.tracks = snapshot.tracks.map((view) => {
+      const track = previous.get(view.id) || { id: view.id, coverUrl: null, coverKey: "", lyrics: null };
+      return Object.assign(track, {
+        path: view.path,
+        title: view.title,
+        artist: view.artist,
+        source: view.format,
+        duration: view.durationMs == null ? Number.NaN : view.durationMs / 1000,
+        error: view.error,
+        coverPath: view.coverPath,
+        coverModified: view.coverModified,
+      });
+    });
+    state.tracksById = new Map(state.tracks.map((track) => [track.id, track]));
+    for (const [id, track] of previous) {
+      if (!state.tracksById.has(id) && track.coverUrl) URL.revokeObjectURL(track.coverUrl);
+    }
+    totalDurationSeconds = snapshot.totalDurationMs / 1000;
+    syncQueueDurationDisplay();
+  }
+
+  function applyNativeState(snapshot) {
+    if (!snapshot || snapshot.revision < nativeRevision) return;
+    nativeRevision = snapshot.revision;
+    if (!nativeReady) {
+      nativeReady = true;
+      let migrated = true;
+      try {
+        migrated = !Object.keys(preferences).length || localStorage.getItem(NATIVE_SETTINGS_KEY) === "1";
+        localStorage.setItem(NATIVE_SETTINGS_KEY, "1");
+      } catch {
+        // Без localStorage переносить нечего.
+      }
+      if (migrated) applyNativeSettings(snapshot);
+      else saveNativeSettings();
+    } else if (!nativeSlots.has("player_patch_settings")) {
+      applyNativeSettings(snapshot);
+    }
+
+    const previousId = state.currentId;
+    const failedBefore = Boolean(currentTrack()?.error);
+    const tracksKey = JSON.stringify(snapshot.tracks);
+    const tracksChanged = tracksKey !== nativeTracksKey;
+    if (tracksChanged) mergeNativeTracks(snapshot);
+    nativeTracksKey = tracksKey;
+    state.currentId = snapshot.currentId;
+    const track = currentTrack();
+    const trackChanged = previousId !== state.currentId;
+
+    const lyricsKey = JSON.stringify([snapshot.currentId, snapshot.lyrics?.source, snapshot.lyrics?.lines]);
+    const lyricsChanged = lyricsKey !== nativeLyricsKey;
+    nativeLyricsKey = lyricsKey;
+    if (track && lyricsChanged) track.lyrics = snapshot.lyrics;
+
+    state.findingLyrics = snapshot.findingLyrics;
+    elements.findLyrics.disabled = !track || state.findingLyrics;
+    elements.findLyrics.querySelector("span").textContent = state.findingLyrics ? "Ищем…" : "Найти и скачать LRC";
+
+    if (trackChanged) audio.dispatchEvent(new Event("emptied"));
+    audio.sync({ ...snapshot, activeLine: snapshot.lyrics?.activeLine });
+    if (trackChanged) {
+      renderCurrent();
+      if (track) {
+        updateMediaSession(track);
+        animateTrackChange();
+      }
+    } else {
+      if (tracksChanged) renderLibrary();
+      if (lyricsChanged) renderLyrics(true);
+      renderNowMeta();
+      renderOffset();
+      updateProgress();
+      updatePlaybackUI();
+    }
+    if (track?.error && (trackChanged || !failedBefore)) {
+      notify(`Не удалось открыть «${track.title}». Возможно, формат не поддерживается.`, true);
+    }
+    if (track) void loadNativeCover(track);
+  }
+
+  function applyNativeProgress(progress) {
+    if (!nativeReady || progress.revision < nativeRevision || progress.currentId !== state.currentId) return;
+    audio.sync(progress);
+    updateProgress();
+  }
+
+  function applyNativeVisualizer(frame) {
+    audioEngine.freqTarget.set(frame.spectrum);
+    audioEngine.timeData.set(frame.waveform);
+  }
+
+  // Через IPC идёт только обложка текущего трека, а сами аудиофайлы остаются в Rust.
+  async function loadNativeCover(track) {
+    const key = track.coverPath ? `${track.coverPath}:${track.coverModified}` : "";
+    if (!key || track.coverKey === key) return;
+    track.coverKey = key;
+    try {
+      const file = await nativeFile({ path: track.coverPath, name: track.coverPath, lastModified: track.coverModified });
+      if (track.coverKey === key && state.tracksById.get(track.id) === track) setTrackCover(track, file);
+    } catch {
+      // Без обложки трек играет как обычно; её можно выбрать вручную.
+    }
+  }
+
+  async function connectNativePlayer() {
+    try {
+      await native.event.listen("tauri://drag-drop", ({ payload }) => {
+        if (payload?.paths?.length) void importNativePaths(payload.paths);
+      });
+      await native.event.listen("player-state", ({ payload }) => applyNativeState(payload));
+      await native.event.listen("player-progress", ({ payload }) => applyNativeProgress(payload));
+      await native.event.listen("player-visualizer", ({ payload }) => applyNativeVisualizer(payload));
+      applyNativeState(await native.core.invoke("player_get_state"));
+    } catch (error) {
+      nativeError(error);
+    }
+  }
+
   /* ---- Web Audio FX Engine & Live Visualizer ---- */
   const audioEngine = {
     initialized: false,
@@ -184,6 +436,24 @@
     timeData: null,
     peaks: new Float32Array(64),
   };
+
+  if (native) {
+    // Спектр и волна приходят из Rust; между кадрами столбики сглаживаются.
+    Object.assign(audioEngine, {
+      initialized: true,
+      freqTarget: new Uint8Array(128),
+      freqData: new Uint8Array(128),
+      timeData: new Uint8Array(256).fill(128),
+      analyser: {
+        getByteFrequencyData(output) {
+          for (let index = 0; index < output.length; index += 1) {
+            output[index] = Math.round((output[index] + audioEngine.freqTarget[index]) / 2);
+          }
+        },
+        getByteTimeDomainData() {},
+      },
+    });
+  }
 
   function createReverbImpulse(ctx, seconds = 2.4, decay = 2.8) {
     const rate = ctx.sampleRate;
@@ -1200,26 +1470,6 @@
     }
   }
 
-  async function refreshNativeSnapshot(snapshot) {
-    const loaded = new Set(state.tracks.filter((track) => track.managedPath).map((track) => track.managedPath));
-    const files = [];
-    const coverFiles = [];
-    for (const entry of snapshot.files) {
-      if (entry.kind === "audio" && loaded.has(entry.path)) continue;
-      const file = await nativeFile(entry);
-      if (entry.kind === "image") coverFiles.push(file);
-      else files.push(file);
-    }
-    await addFiles(files, () => true, { promptMetadata: false });
-    for (const track of state.tracks) {
-      const cover = findAutomaticCover(track, coverFiles);
-      if (cover) setTrackCover(track, cover);
-    }
-    renderCover();
-    void fetchMissingNativeLyrics();
-    void fetchMissingNativeCovers();
-  }
-
   function nativeError(error) {
     notify(error?.message || String(error), true);
   }
@@ -1227,7 +1477,7 @@
   async function importNativePaths(paths) {
     if (!native || !paths?.length) return;
     try {
-      const candidates = await native.core.invoke("library_inspect", { paths });
+      const candidates = await native.core.invoke("player_inspect_paths", { paths });
       if (!Array.isArray(candidates) || !candidates.length) {
         notify("Поддерживаемые аудиофайлы не найдены", true);
         return;
@@ -1238,8 +1488,11 @@
           title: track.title,
           artist: track.artist,
         }));
-        const snapshot = await native.core.invoke("library_import", { tracks });
-        await refreshNativeSnapshot(snapshot);
+        const before = state.tracks.length;
+        const snapshot = await native.core.invoke("player_import_tracks", { tracks });
+        applyNativeState(snapshot);
+        const added = snapshot.tracks.length - before;
+        notify(added > 0 ? `Добавлено треков: ${added}` : "Эти треки уже есть в очереди");
       });
     } catch (error) {
       nativeError(error);
@@ -1314,10 +1567,7 @@
         identity,
         file,
         path,
-        managedPath: native ? path : null,
         coverUrl: null,
-        coverRequested: false,
-        coverUserChosen: false,
         url: URL.createObjectURL(file),
         title: title || file.name,
         artist,
@@ -1377,9 +1627,24 @@
     });
   }
 
+  function animateTrackChange() {
+    trackMotion?.cancel();
+    if (!prefersReducedMotion()) {
+      trackMotion = $(".now-copy").animate([
+        { opacity: 0.3, transform: "translateY(6px)" },
+        { opacity: 1, transform: "none" },
+      ], { duration: 220, easing: "ease-out" });
+    }
+  }
+
   async function selectTrack(id, shouldPlay = true, switchMobileView = true) {
     const track = state.tracksById.get(id);
     if (!track) return;
+    if (native) {
+      if (state.currentId !== id && switchMobileView && shouldPlay) setMobileView("lyrics", false);
+      await nativeCall("player_select_track", { id, play: shouldPlay });
+      return;
+    }
     if (state.currentId === id) {
       if (shouldPlay) await playAudio();
       return;
@@ -1394,13 +1659,7 @@
     applyPlaybackRate();
     audio.load();
     renderCurrent();
-    trackMotion?.cancel();
-    if (!prefersReducedMotion()) {
-      trackMotion = $(".now-copy").animate([
-        { opacity: 0.3, transform: "translateY(6px)" },
-        { opacity: 1, transform: "none" },
-      ], { duration: 220, easing: "ease-out" });
-    }
+    animateTrackChange();
     updateMediaSession(track);
     if (switchMobileView && shouldPlay) setMobileView("lyrics", false);
     if (shouldPlay) await playAudio();
@@ -1409,6 +1668,10 @@
   async function playAudio() {
     if (!state.tracks.length) {
       notify("Сначала добавьте музыку");
+      return;
+    }
+    if (native) {
+      await audio.play();
       return;
     }
     if (!currentTrack()) {
@@ -1439,6 +1702,10 @@
 
   async function nextTrack(manual = true) {
     if (!state.tracks.length) return;
+    if (native) {
+      await nativeCall("player_next", { manual });
+      return;
+    }
     const currentIndex = Math.max(0, state.tracks.findIndex((track) => track.id === state.currentId));
     let nextIndex;
     if (state.shuffle && state.tracks.length > 1) {
@@ -1461,6 +1728,10 @@
 
   async function previousTrack() {
     if (!state.tracks.length) return;
+    if (native) {
+      await nativeCall("player_previous");
+      return;
+    }
     if (audio.currentTime > 3) {
       audio.currentTime = 0;
       return;
@@ -1471,6 +1742,10 @@
   }
 
   function removeTrack(id) {
+    if (native) {
+      void nativeCall("player_remove_track", { id });
+      return;
+    }
     const index = state.tracks.findIndex((track) => track.id === id);
     if (index < 0) return;
     const [removed] = state.tracks.splice(index, 1);
@@ -1496,7 +1771,14 @@
     }
   }
 
-  function clearQueue() {
+  async function clearQueue() {
+    if (native) {
+      if (!await nativeCall("player_clear_queue")) return;
+      elements.search.value = "";
+      renderLibrary();
+      notify("Очередь очищена. Файлы на диске не изменены.");
+      return;
+    }
     forgetDirectory();
     cancelLyricRequest();
     audio.pause();
@@ -1664,8 +1946,7 @@
     void syncCoverPalette(url);
   }
 
-  function setTrackCover(track, file, userChosen = false) {
-    if (userChosen) track.coverUserChosen = true;
+  function setTrackCover(track, file) {
     if (track.coverUrl) URL.revokeObjectURL(track.coverUrl);
     track.coverUrl = URL.createObjectURL(file);
     if (track.id === state.currentId) renderCover(track);
@@ -1691,47 +1972,9 @@
       });
       const sourcePath = Array.isArray(selected) ? selected[0] : selected;
       if (!sourcePath) return;
-      const wasUserChosen = track.coverUserChosen;
-      let attached = false;
-      track.coverUserChosen = true;
-      try {
-        const entry = await native.core.invoke("library_attach_cover", { sourcePath, trackPath: track.managedPath });
-        attached = true;
-        setTrackCover(track, await nativeFile(entry), true);
-      } catch (error) {
-        if (!attached) track.coverUserChosen = wasUserChosen;
-        throw error;
-      }
+      await native.core.invoke("player_attach_cover", { trackId: track.id, sourcePath });
     } catch (error) {
       nativeError(error);
-    }
-  }
-
-  async function fetchNativeCover(track) {
-    if (!native || !track?.managedPath || track.coverUrl || track.coverUserChosen) return;
-    if (state.tracksById.get(track.id) !== track) return;
-    track.coverRequested = true;
-    try {
-      const entry = await native.core.invoke("library_fetch_cover", {
-        trackPath: track.managedPath,
-        title: track.title || "",
-        artist: track.artist || "",
-      });
-      if (!entry || state.tracksById.get(track.id) !== track || track.coverUrl || track.coverUserChosen) return;
-      const file = await nativeFile(entry);
-      if (state.tracksById.get(track.id) !== track || track.coverUrl || track.coverUserChosen) return;
-      setTrackCover(track, file);
-    } catch {
-      // Automatic cover lookup is best-effort; the cover picker remains available.
-    }
-  }
-
-  async function fetchMissingNativeCovers() {
-    const missing = state.tracks.filter((track) => track.managedPath && !track.coverUrl && !track.coverRequested && !track.coverUserChosen);
-    for (const track of missing) track.coverRequested = true;
-    for (const track of missing) {
-      if (state.tracksById.get(track.id) !== track) continue;
-      await fetchNativeCover(track);
     }
   }
 
@@ -1846,7 +2089,9 @@
   function updateLyrics(force = false) {
     const track = currentTrack();
     if (!track?.lyrics?.synced) return;
-    const index = activeLyricIndex(track.lyrics.lines, audio.currentTime * 1000, lyricOffset(track));
+    const index = native
+      ? audio.activeLine
+      : activeLyricIndex(track.lyrics.lines, audio.currentTime * 1000, lyricOffset(track));
     if (!force && index === state.activeLyric) return;
     state.activeLyric = index;
     const rows = elements.lyricLines.querySelectorAll(".lyric-line");
@@ -1901,7 +2146,8 @@
 
   function progressLoop() {
     updateProgress();
-    if (!audio.paused && !audio.ended) progressFrame = requestAnimationFrame(progressLoop);
+    // В приложении прогресс и активную строку присылает Rust.
+    if (!native && !audio.paused && !audio.ended) progressFrame = requestAnimationFrame(progressLoop);
   }
 
   function updatePlaybackUI() {
@@ -1967,19 +2213,6 @@
     centerActiveLyric();
   }
 
-  function lyricsFileText(lyrics) {
-    if (typeof lyrics.raw === "string") return lyrics.raw;
-    if (!lyrics.synced) return lyrics.lines.map((line) => line.text).join("\n");
-    return lyrics.lines.map((line) => {
-      const hundredths = Math.max(0, Math.round(line.time / 10));
-      const minutes = Math.floor(hundredths / 6000);
-      const seconds = Math.floor(hundredths / 100) % 60;
-      const fraction = hundredths % 100;
-      const timestamp = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(fraction).padStart(2, "0")}`;
-      return `[${timestamp}]${line.text}`;
-    }).join("\n");
-  }
-
   async function fetchLyrics(track) {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 12_000);
@@ -1998,48 +2231,19 @@
     }
   }
 
-  async function saveNativeLyrics(track) {
-    if (!native || !track.managedPath || !track.lyrics) return;
-    try {
-      const entry = await native.core.invoke("library_write_lyrics", {
-        trackPath: track.managedPath,
-        contents: lyricsFileText(track.lyrics),
-        synced: track.lyrics.synced,
-      });
-      track.lyrics.source = entry.name;
-      state.lyricsByPath.set(pathStem(track.path), track.lyrics);
-      state.lyricsByName.set(nameStem(track.path), track.lyrics);
-    } catch (error) {
-      nativeError(error);
-    }
-  }
-
-  async function fetchMissingNativeLyrics() {
-    let found = 0;
-    const missing = state.tracks.filter((track) => track.managedPath && !track.lyrics && !track.lyricsRequested);
-    for (const track of missing) track.lyricsRequested = true;
-    for (const track of missing) {
-      if (state.tracksById.get(track.id) !== track || track.lyrics) continue;
-      try {
-        const { raw, lyricsDocument } = await fetchLyrics(track);
-        if (state.tracksById.get(track.id) !== track || track.lyrics) continue;
-        track.lyrics = { ...lyricsDocument, raw, source: "LRCLIB" };
-        await saveNativeLyrics(track);
-        found += 1;
-      } catch {
-        // Automatic lookup is best-effort; manual search remains available.
-      }
-    }
-    if (found) {
-      renderLibrary();
-      renderLyrics();
-      renderNowMeta();
-    }
-  }
-
   async function findLyricsOnline() {
     const track = currentTrack();
     if (!track || state.findingLyrics) return;
+    if (native) {
+      try {
+        const snapshot = await native.core.invoke("player_find_lyrics");
+        if (snapshot.currentId !== track.id || !snapshot.lyrics) return;
+        notify(snapshot.lyrics.synced ? "Синхронный текст найден в LRCLIB" : "Найден текст без таймингов");
+      } catch (error) {
+        notify(`Текст не найден: ${error?.message || error}`, true);
+      }
+      return;
+    }
     const requestId = ++lyricRequest;
     state.findingLyrics = true;
     elements.findLyrics.disabled = true;
@@ -2050,7 +2254,6 @@
       const stillCurrent = currentTrack()?.id === track.id;
       if (requestId !== lyricRequest || !stillCurrent) return;
       track.lyrics = { ...lyricsDocument, raw, source: "LRCLIB" };
-      await saveNativeLyrics(track);
       renderLibrary();
       renderLyrics(true);
       renderNowMeta();
@@ -2182,7 +2385,7 @@
     for (const button of coverButtons) button.addEventListener("click", () => void chooseCover());
     coverInput.addEventListener("change", () => {
       const track = currentTrack();
-      if (track && coverInput.files[0]) setTrackCover(track, coverInput.files[0], true);
+      if (track && coverInput.files[0]) setTrackCover(track, coverInput.files[0]);
       coverInput.value = "";
     });
     elements.addFolder.addEventListener("click", () => void chooseDirectory());
@@ -2211,7 +2414,7 @@
     elements.play.addEventListener("click", togglePlayback);
     elements.next.addEventListener("click", () => void nextTrack(true));
     elements.previous.addEventListener("click", () => void previousTrack());
-    elements.clearQueue.addEventListener("click", clearQueue);
+    elements.clearQueue.addEventListener("click", () => void clearQueue());
     elements.search.addEventListener("input", renderLibrary);
     elements.clearSearch.addEventListener("click", () => {
       elements.search.value = "";
@@ -2544,10 +2747,7 @@
   renderCurrent();
   bindLaunchMotion();
   if (native) {
-    void native.core.invoke("library_snapshot").then(refreshNativeSnapshot).catch(nativeError);
-    void native.event.listen("tauri://drag-drop", ({ payload }) => {
-      if (payload?.paths?.length) void importNativePaths(payload.paths);
-    });
+    void connectNativePlayer();
   } else if (typeof window.showDirectoryPicker === "function") {
     void restoreDirectory();
   }
