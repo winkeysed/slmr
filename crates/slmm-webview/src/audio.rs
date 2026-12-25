@@ -3,6 +3,7 @@
 
 use crate::dsp::{DspChain, FxParams, VisualizerBuffer, WAVEFORM_SAMPLES};
 use crate::opus;
+use crate::settings::PlaybackTransition;
 use rodio::{Decoder, DeviceSinkBuilder, Source};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Seek};
@@ -16,6 +17,8 @@ const OUTPUT_CHANNELS: u16 = 2;
 /// Кадров за один захват блокировки и одно обновление параметров DSP (~1,5 мс).
 const BLOCK_FRAMES: usize = 64;
 const DEVICE_STALL_SECONDS: u32 = 3;
+const FADE_FRAMES: u32 = OUTPUT_RATE * 240 / 1_000;
+const MIN_TRANSITION_SPEED: f32 = 0.25;
 
 /// Декодированная дорожка: стерео f32 (L, R, L, R...) с исходной частотой.
 pub struct TrackAudio {
@@ -41,6 +44,9 @@ struct AudioShared {
     audio: Option<Arc<TrackAudio>>,
     position_frames: f64,
     playing: bool,
+    fade_frames: u32,
+    transition: PlaybackTransition,
+    pause_progress: bool,
     speed: f32,
     volume: f32,
     muted: bool,
@@ -56,6 +62,9 @@ impl Default for AudioShared {
             audio: None,
             position_frames: 0.0,
             playing: false,
+            fade_frames: 0,
+            transition: PlaybackTransition::default(),
+            pause_progress: false,
             speed: 1.0,
             volume: 0.8,
             muted: false,
@@ -105,7 +114,7 @@ impl EngineSource {
             self.dsp = DspChain::new(OUTPUT_RATE);
             shared.visualizer.clear();
         }
-        if !shared.playing {
+        if !shared.playing && shared.fade_frames == 0 {
             return;
         }
         let Some(audio) = shared.audio.as_ref() else {
@@ -129,7 +138,12 @@ impl EngineSource {
         for output in self.block.chunks_exact_mut(2) {
             let position = shared.position_frames;
             if position >= total {
-                shared.finished = true;
+                if shared.playing {
+                    shared.finished = true;
+                } else {
+                    shared.pause_progress = true;
+                }
+                shared.fade_frames = 0;
                 break;
             }
             let index = (position as usize).min(total_frames - 1);
@@ -140,11 +154,28 @@ impl EngineSource {
                 let from = audio.samples[base + channel];
                 from + (audio.samples[next + channel] - from) * fraction
             };
+            // Реверс перехода начинается с текущего уровня, даже при быстрых нажатиях.
+            let fade = shared.fade_frames as f32 / FADE_FRAMES as f32;
+            let envelope = fade * fade * (3.0 - 2.0 * fade);
+            let speed_factor = match shared.transition {
+                PlaybackTransition::VolumeVar => 1.0,
+                PlaybackTransition::SpeedVar => MIN_TRANSITION_SPEED
+                    + (1.0 - MIN_TRANSITION_SPEED) * envelope,
+            };
             let (left, right) = self.dsp.process_frame(sample(0), sample(1));
-            shared.position_frames = (position + step).min(total);
-            shared.visualizer.push(&[(left + right) * 0.5]);
-            output[0] = left * gain;
-            output[1] = right * gain;
+            shared.position_frames = (position + step * f64::from(speed_factor)).min(total);
+            shared.visualizer.push(&[(left + right) * 0.5 * envelope]);
+            output[0] = left * gain * envelope;
+            output[1] = right * gain * envelope;
+            if shared.playing {
+                shared.fade_frames = (shared.fade_frames + 1).min(FADE_FRAMES);
+            } else {
+                shared.fade_frames -= 1;
+                if shared.fade_frames == 0 {
+                    shared.pause_progress = true;
+                    break;
+                }
+            }
         }
     }
 }
@@ -234,6 +265,8 @@ impl AudioEngine {
         shared.position_frames = 0.0;
         shared.finished = false;
         shared.playing = playing && has_audio;
+        shared.fade_frames = 0;
+        shared.pause_progress = false;
         shared.generation = shared.generation.wrapping_add(1);
         shared.visualizer.clear();
     }
@@ -243,9 +276,18 @@ impl AudioEngine {
         shared.playing = playing && shared.audio.is_some();
         if shared.playing && shared.position_frames >= self.total_frames(&shared) {
             shared.position_frames = 0.0;
+            shared.fade_frames = 0;
             shared.finished = false;
             shared.generation = shared.generation.wrapping_add(1);
         }
+    }
+
+    pub fn set_playback_transition(&self, transition: PlaybackTransition) {
+        lock(&self.shared).transition = transition;
+    }
+
+    pub fn take_pause_progress(&self) -> bool {
+        std::mem::take(&mut lock(&self.shared).pause_progress)
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -309,7 +351,14 @@ impl AudioEngine {
             return;
         }
         let mut shared = lock(&self.shared);
-        if !shared.playing || shared.finished {
+        if !shared.playing {
+            if shared.fade_frames != 0 {
+                shared.fade_frames = 0;
+                shared.pause_progress = true;
+            }
+            return;
+        }
+        if shared.finished {
             return;
         }
         let Some(audio) = shared.audio.as_ref() else {
@@ -497,6 +546,40 @@ mod tests {
     }
 
     #[test]
+    fn play_and_pause_ramp_volume_and_optionally_speed() {
+        for transition in [PlaybackTransition::VolumeVar, PlaybackTransition::SpeedVar] {
+            let engine = AudioEngine::new();
+            engine.set_playback_transition(transition);
+            engine.load(Some(Arc::new(TrackAudio {
+                samples: vec![0.5; FADE_FRAMES as usize * 16],
+                sample_rate: OUTPUT_RATE,
+            })), true);
+            let mut source = EngineSource::new(engine.shared.clone(), Arc::new(AtomicU64::new(0)));
+            let frames = (FADE_FRAMES as usize).div_ceil(BLOCK_FRAMES) * BLOCK_FRAMES;
+            let intro: Vec<_> = source.by_ref().take(frames * 2).collect();
+            assert_eq!(intro[0], 0.0);
+            assert!(intro[intro.len() - 1] > 0.3);
+            let position = lock(&engine.shared).position_frames;
+            match transition {
+                PlaybackTransition::VolumeVar => assert_eq!(position, frames as f64),
+                PlaybackTransition::SpeedVar => assert!(position < frames as f64 * 0.75),
+            }
+            engine.set_playing(false);
+            assert!(!engine.is_playing());
+            let outro: Vec<_> = source.by_ref().take(frames * 2).collect();
+            assert!(outro[0] > 0.3);
+            assert_eq!(outro[outro.len() - 1], 0.0);
+            assert!(engine.take_pause_progress());
+            assert!(!engine.take_pause_progress());
+            let stopped = engine.position_ms();
+            assert!(source.by_ref().take(BLOCK_FRAMES * 2).all(|sample| sample == 0.0));
+            assert_eq!(engine.position_ms(), stopped);
+            engine.set_playing(true);
+            assert_eq!(source.next(), Some(0.0));
+        }
+    }
+
+    #[test]
     fn source_renders_blocks_applies_volume_and_reports_the_end() {
         let engine = AudioEngine::new();
         let audio = TrackAudio {
@@ -505,6 +588,7 @@ mod tests {
         };
         engine.set_output(0.5, false, FxParams::default());
         engine.load(Some(Arc::new(audio)), true);
+        lock(&engine.shared).fade_frames = FADE_FRAMES;
         let heartbeat = Arc::new(AtomicU64::new(0));
         let mut source = EngineSource::new(engine.shared.clone(), heartbeat.clone());
 

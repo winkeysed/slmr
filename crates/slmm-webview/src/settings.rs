@@ -44,7 +44,7 @@ impl Default for FxSettings {
     fn default() -> Self {
         Self {
             reverb: false,
-            reverb_mix: 0.42,
+            reverb_mix: 0.25,
             bass: false,
             bass_gain: 6.0,
             lofi: false,
@@ -58,7 +58,7 @@ impl FxSettings {
         self.reverb_mix = if self.reverb_mix.is_finite() {
             self.reverb_mix.clamp(0.1, 0.8)
         } else {
-            0.42
+            0.25
         };
         self.bass_gain = if self.bass_gain.is_finite() {
             self.bass_gain.clamp(2.0, 12.0)
@@ -72,6 +72,14 @@ impl FxSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybackTransition {
+    #[default]
+    VolumeVar,
+    SpeedVar,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -81,6 +89,7 @@ pub struct Settings {
     pub font: String,
     pub lyric_size: String,
     pub animations: bool,
+    pub playback_transition: PlaybackTransition,
     pub volume: f32,
     pub shuffle: bool,
     pub repeat: String,
@@ -98,6 +107,7 @@ impl Default for Settings {
             font: "medeo".to_owned(),
             lyric_size: "normal".to_owned(),
             animations: true,
+            playback_transition: PlaybackTransition::default(),
             volume: 0.8,
             shuffle: false,
             repeat: "off".to_owned(),
@@ -169,6 +179,9 @@ impl Settings {
         }
         if let Some(value) = patch.animations {
             self.animations = value;
+        }
+        if let Some(value) = patch.playback_transition {
+            self.playback_transition = value;
         }
         if let Some(value) = patch.volume {
             self.volume = value;
@@ -292,6 +305,7 @@ pub struct SettingsPatch {
     pub font: Option<String>,
     pub lyric_size: Option<String>,
     pub animations: Option<bool>,
+    pub playback_transition: Option<PlaybackTransition>,
     pub volume: Option<f32>,
     pub shuffle: Option<bool>,
     pub repeat: Option<String>,
@@ -449,6 +463,7 @@ mod tests {
         let muted = store.settings_mut().apply_patch(SettingsPatch {
             palette: Some("mint".to_owned()),
             volume: Some(0.35),
+            playback_transition: Some(PlaybackTransition::SpeedVar),
             visualizer_mode: Some("wave".to_owned()),
             fx: Some(FxPatch {
                 reverb: Some(true),
@@ -464,6 +479,7 @@ mod tests {
         assert_eq!(reloaded.settings().palette, "mint");
         assert!((reloaded.settings().volume - 0.35).abs() < 1e-4);
         assert_eq!(reloaded.settings().visualizer_mode, "wave");
+        assert_eq!(reloaded.settings().playback_transition, PlaybackTransition::SpeedVar);
         assert!(reloaded.settings().fx.reverb);
         assert!((reloaded.settings().fx.reverb_mix - 0.55).abs() < 1e-4);
         let text = fs::read_to_string(&path).unwrap();
