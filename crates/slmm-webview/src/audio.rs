@@ -2,9 +2,10 @@
 //! управлением из Rust, DSP-цепочка и буфер визуализатора.
 
 use crate::dsp::{DspChain, FxParams, VisualizerBuffer, WAVEFORM_SAMPLES};
+use crate::opus;
 use rodio::{Decoder, DeviceSinkBuilder, Source};
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Seek};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -351,9 +352,24 @@ impl Default for AudioEngine {
     }
 }
 
+/// Сводит один кадр любой раскладки к паре L, R.
+pub(crate) fn push_stereo(samples: &mut Vec<f32>, frame: &[f32]) {
+    let left = frame[0];
+    let right = match frame.len() {
+        1 => left,
+        2 => frame[1],
+        channels => frame[1..].iter().sum::<f32>() / (channels - 1) as f32,
+    };
+    samples.push(left);
+    samples.push(right);
+}
+
 /// Полностью декодирует поддерживаемый файл в стерео-буфер.
 pub fn decode_audio_file(path: &Path) -> Result<TrackAudio, String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    if opus::is_opus(&bytes) {
+        return opus::decode(&bytes);
+    }
     let decoder = Decoder::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
     let sample_rate = decoder.sample_rate().get();
     let channels = decoder.channels().get() as usize;
@@ -368,18 +384,7 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackAudio, String> {
         frame[channel_index] = if sample.is_finite() { sample } else { 0.0 };
         channel_index += 1;
         if channel_index == channels {
-            let left = frame[0];
-            let right = if channels > 1 {
-                if channels == 2 {
-                    frame[1]
-                } else {
-                    frame.iter().skip(1).copied().sum::<f32>() / (channels - 1) as f32
-                }
-            } else {
-                left
-            };
-            samples.push(left);
-            samples.push(right);
+            push_stereo(&mut samples, &frame);
             channel_index = 0;
         }
     }
@@ -394,7 +399,11 @@ pub fn decode_audio_file(path: &Path) -> Result<TrackAudio, String> {
 
 /// Читает длительность из заголовка без полного декодирования.
 pub fn probe_duration_ms(path: &Path) -> Option<u64> {
-    let file = File::open(path).ok()?;
+    let mut file = File::open(path).ok()?;
+    if let Some(duration) = opus::probe_duration_ms(&mut file) {
+        return Some(duration);
+    }
+    file.rewind().ok()?;
     let decoder = Decoder::new(BufReader::new(file)).ok()?;
     let duration = decoder.total_duration()?;
     let millis = duration.as_millis().min(u128::from(u64::MAX)) as u64;
