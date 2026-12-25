@@ -99,6 +99,7 @@
     font: fonts.some(button => button.dataset.font === preferences.font) ? preferences.font : "medeo",
     lyricSize: sizes.some(button => button.dataset.size === preferences.lyricSize) ? preferences.lyricSize : "normal",
     animations: preferences.animations !== false,
+    playbackTransition: preferences.playbackTransition === "speedVar" ? "speedVar" : "volumeVar",
     tracks: [],
     trackKeys: new Set(),
     tracksById: new Map(),
@@ -115,7 +116,7 @@
     fxOpen: false,
     fx: {
       reverb: Boolean(savedFx.reverb),
-      reverbMix: Number.isFinite(Number(savedFx.reverbMix)) ? Math.max(0.1, Math.min(0.8, Number(savedFx.reverbMix))) : 0.42,
+      reverbMix: Number.isFinite(Number(savedFx.reverbMix)) ? Math.max(0.1, Math.min(0.8, Number(savedFx.reverbMix))) : 0.25,
       bass: Boolean(savedFx.bass),
       bassGain: Number.isFinite(Number(savedFx.bassGain)) ? Math.max(2, Math.min(12, Number(savedFx.bassGain))) : 6,
       lofi: Boolean(savedFx.lofi),
@@ -133,6 +134,7 @@
         font: state.font,
         lyricSize: state.lyricSize,
         animations: state.animations,
+        playbackTransition: state.playbackTransition,
         volume: audio.volume,
         shuffle: state.shuffle,
         repeat: state.repeat,
@@ -259,6 +261,7 @@
       font: source.font,
       lyricSize: source.lyricSize,
       animations: source.animations,
+      playbackTransition: source.playbackTransition === "speedVar" ? "speedVar" : "volumeVar",
       volume: tidy(volume),
       muted,
       shuffle: source.shuffle,
@@ -455,7 +458,7 @@
     });
   }
 
-  function createReverbImpulse(ctx, seconds = 2.4, decay = 2.8) {
+  function createReverbImpulse(ctx, seconds = 1.35, decay = 2.8) {
     const rate = ctx.sampleRate;
     const length = Math.max(1, Math.floor(rate * seconds));
     const buffer = ctx.createBuffer(2, length, rate);
@@ -584,8 +587,8 @@
       audioEngine.bassFilter.gain.setTargetAtTime(fx.bass ? fx.bassGain : 0, now, 0.03);
       audioEngine.lofiFilter.frequency.setTargetAtTime(fx.lofi ? 3600 : 22000, now, 0.04);
       audioEngine.lofiWarmth.gain.setTargetAtTime(fx.lofi ? 3.5 : 0, now, 0.04);
-      audioEngine.dryGain.gain.setTargetAtTime(fx.reverb ? (1 - fx.reverbMix * 0.42) : 1, now, 0.04);
-      audioEngine.wetGain.gain.setTargetAtTime(fx.reverb ? fx.reverbMix : 0, now, 0.04);
+      audioEngine.dryGain.gain.setTargetAtTime(fx.reverb ? (1 - fx.reverbMix * 0.20) : 1, now, 0.04);
+      audioEngine.wetGain.gain.setTargetAtTime(fx.reverb ? fx.reverbMix * 0.55 : 0, now, 0.04);
       if (audioEngine.panDepth) {
         audioEngine.panDepth.gain.setTargetAtTime(fx.pan8d ? 0.72 : 0, now, 0.08);
       }
@@ -835,6 +838,9 @@
     for (const button of sizes) {
       button.setAttribute("aria-pressed", String(button.dataset.size === state.lyricSize));
     }
+    for (const button of document.querySelectorAll("[data-playback-transition]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.playbackTransition === state.playbackTransition));
+    }
     elements.motion.disabled = reducedMotion.matches;
     elements.motion.textContent = reducedMotion.matches ? "Анимации отключены в системе" : "Анимации";
     elements.motion.setAttribute("aria-checked", String(!prefersReducedMotion()));
@@ -860,6 +866,7 @@
 
   function bindAppearance() {
     const { appearance, appearanceToggle, motion } = elements;
+    $("#playback-transition").hidden = !native;
     appearanceToggle.addEventListener("click", () => setAppearanceOpen(appearance.hidden));
     $("#appearance-close").addEventListener("click", () => setAppearanceOpen(false, true));
     appearance.addEventListener("click", (event) => {
@@ -868,6 +875,9 @@
       else if (button?.dataset.palette) state.palette = button.dataset.palette;
       else if (button?.dataset.font) state.font = button.dataset.font;
       else if (button?.dataset.size) state.lyricSize = button.dataset.size;
+      else if (native && button?.dataset.playbackTransition) {
+        state.playbackTransition = button.dataset.playbackTransition;
+      }
       else return;
       applyAppearance();
       savePreferences();

@@ -623,6 +623,21 @@ class PlayerRegressions(unittest.TestCase):
         self.page.wait_for_function("document.documentElement.dataset.palette === 'mint'")
         self.assertEqual(self.errors, [])
 
+    def test_native_playback_transition_is_sent_to_rust(self) -> None:
+        self.open_player(NATIVE_BACKEND_MOCK + "window.__backend.add('A');")
+        self.page.wait_for_function("document.documentElement.dataset.palette === 'mint'")
+        self.page.locator("#appearance-toggle").click()
+        speed = self.page.get_by_role("button", name="speed var", exact=True)
+        volume = self.page.get_by_role("button", name="volume var", exact=True)
+        self.assertEqual(volume.get_attribute("aria-pressed"), "true")
+        speed.click()
+        self.page.wait_for_function("window.__backend.state.settings.playbackTransition === 'speedVar'")
+        self.assertEqual(speed.get_attribute("aria-pressed"), "true")
+        self.assertEqual(volume.get_attribute("aria-pressed"), "false")
+        volume.click()
+        self.page.wait_for_function("window.__backend.state.settings.playbackTransition === 'volumeVar'")
+        self.assertEqual(self.errors, [])
+
     def test_native_visualizer_draws_frames_from_rust(self) -> None:
         self.open_player(NATIVE_BACKEND_MOCK + "window.__backend.add('A');")
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")

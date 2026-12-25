@@ -233,7 +233,7 @@ struct ReverbChannel {
 
 impl ReverbChannel {
     fn new(sample_rate: f32, offsets: &[f32; 4], allpass_ms: [f32; 2]) -> Self {
-        let rt60 = 2.4;
+        let rt60 = 1.35;
         let combs = offsets
             .iter()
             .map(|&ms| {
@@ -341,11 +341,11 @@ impl DspChain {
         let cutoff_target = if target.lofi { 3600.0 } else { 22_000.0 };
         let warmth_target = if target.lofi { 3.5 } else { 0.0 };
         let dry_target = if target.reverb {
-            1.0 - target.reverb_mix * 0.42
+            1.0 - target.reverb_mix * 0.20
         } else {
             1.0
         };
-        let wet_target = if target.reverb { target.reverb_mix } else { 0.0 };
+        let wet_target = if target.reverb { target.reverb_mix * 0.55 } else { 0.0 };
         let pan_target = if target.pan8d { 0.72 } else { 0.0 };
 
         self.bass_gain_db += (bass_target - self.bass_gain_db) * approach(0.03);

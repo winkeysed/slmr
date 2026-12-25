@@ -432,6 +432,7 @@ code {
 }
 .sizes [data-size="small"] { font-size: 12px; }
 .sizes [data-size="large"] { font-size: 18px; }
+#playback-transition .sizes button { width: auto; padding: 0 10px; font-size: 13px; }
 .sizes button:hover { background: var(--panel-hover); }
 .sizes [aria-pressed="true"] { color: var(--accent); background: var(--panel-active); }
 #motion { padding: 0; background: transparent; }

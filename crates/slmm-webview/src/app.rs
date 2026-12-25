@@ -292,6 +292,7 @@ impl AppService {
     fn sync_audio_settings(&self, inner: &AppInner) {
         let settings = inner.settings_store.settings();
         self.audio.set_speed(settings.speed);
+        self.audio.set_playback_transition(settings.playback_transition);
         self.audio.set_output(
             settings.volume,
             inner.muted,
@@ -1431,8 +1432,9 @@ impl AppService {
         if state_changed {
             self.emit_state();
         }
-        // На паузе WebView не будим: позиция не меняется.
-        if state_changed || self.audio.is_playing() {
+        // После затухания один раз отправляем окончательную позицию паузы.
+        let pause_progress = self.audio.take_pause_progress();
+        if state_changed || self.audio.is_playing() || pause_progress {
             self.emit_progress();
         }
     }
