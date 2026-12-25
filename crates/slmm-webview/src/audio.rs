@@ -6,13 +6,15 @@ use rodio::{Decoder, DeviceSinkBuilder, Source};
 use std::fs::File;
 use std::io::{BufReader, Cursor};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 const OUTPUT_RATE: u32 = 44_100;
 const OUTPUT_CHANNELS: u16 = 2;
-const DSP_UPDATE_FRAMES: u32 = 64;
+/// Кадров за один захват блокировки и одно обновление параметров DSP (~1,5 мс).
+const BLOCK_FRAMES: usize = 64;
+const DEVICE_STALL_SECONDS: u32 = 3;
 
 /// Декодированная дорожка: стерео f32 (L, R, L, R...) с исходной частотой.
 pub struct TrackAudio {
@@ -70,86 +72,79 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct EngineSource {
     shared: Arc<Mutex<AudioShared>>,
+    /// Растёт, пока устройство запрашивает звук, в том числе на паузе.
+    heartbeat: Arc<AtomicU64>,
     dsp: DspChain,
     last_generation: u64,
-    frames_until_update: u32,
-    pending_right: Option<f32>,
+    block: [f32; BLOCK_FRAMES * 2],
+    cursor: usize,
 }
 
 impl EngineSource {
-    fn new(shared: Arc<Mutex<AudioShared>>) -> Self {
+    fn new(shared: Arc<Mutex<AudioShared>>, heartbeat: Arc<AtomicU64>) -> Self {
         Self {
             shared,
+            heartbeat,
             dsp: DspChain::new(OUTPUT_RATE),
             last_generation: 0,
-            frames_until_update: 0,
-            pending_right: None,
+            block: [0.0; BLOCK_FRAMES * 2],
+            cursor: BLOCK_FRAMES * 2,
         }
     }
 
-    fn next_frame(&mut self) -> (f32, f32) {
-        let mut shared = lock(&self.shared);
+    fn render_block(&mut self) {
+        self.heartbeat.fetch_add(1, Ordering::Relaxed);
+        self.block.fill(0.0);
+        self.cursor = 0;
+
+        let mut guard = lock(&self.shared);
+        let shared = &mut *guard;
         if shared.generation != self.last_generation {
             self.last_generation = shared.generation;
             self.dsp = DspChain::new(OUTPUT_RATE);
-            self.frames_until_update = 0;
             shared.visualizer.clear();
         }
-
         if !shared.playing {
-            return (0.0, 0.0);
+            return;
         }
-        let Some(audio) = shared.audio.clone() else {
-            return (0.0, 0.0);
+        let Some(audio) = shared.audio.as_ref() else {
+            return;
         };
         let total_frames = audio.frames();
-        if total_frames == 0 {
-            shared.finished = true;
-            return (0.0, 0.0);
-        }
-        let total_frames_f64 = total_frames as f64;
-        if shared.position_frames >= total_frames_f64 {
-            shared.finished = true;
-            return (0.0, 0.0);
-        }
-
-        let position = shared.position_frames;
-        let index = position.floor() as usize;
-        let index = index.min(total_frames - 1);
-        let fraction = (position - index as f64) as f32;
-        let next = (index + 1).min(total_frames - 1);
-        let base = index * 2;
-        let next_base = next * 2;
-        let left = audio.samples[base] + (audio.samples[next_base] - audio.samples[base]) * fraction;
-        let right =
-            audio.samples[base + 1] + (audio.samples[next_base + 1] - audio.samples[base + 1]) * fraction;
-
+        let total = total_frames as f64;
         let speed = if shared.speed.is_finite() {
             shared.speed.max(0.01) as f64
         } else {
             1.0
         };
         let step = audio.sample_rate.max(1) as f64 / OUTPUT_RATE as f64 * speed;
-        shared.position_frames = (position + step).min(total_frames_f64);
-
-        if self.frames_until_update == 0 {
-            self.dsp.update(shared.fx, DSP_UPDATE_FRAMES as usize);
-            self.frames_until_update = DSP_UPDATE_FRAMES;
-        }
-        self.frames_until_update -= 1;
-
-        let (left, right) = self.dsp.process_frame(left, right);
-        let mono = (left + right) * 0.5;
-        shared.visualizer.push(&[mono]);
-
-        let gain = if shared.muted {
+        let gain = if shared.muted || !shared.volume.is_finite() {
             0.0
-        } else if shared.volume.is_finite() {
-            shared.volume.clamp(0.0, 1.0)
         } else {
-            0.0
+            shared.volume.clamp(0.0, 1.0)
         };
-        (left * gain, right * gain)
+        self.dsp.update(shared.fx, BLOCK_FRAMES);
+
+        for output in self.block.chunks_exact_mut(2) {
+            let position = shared.position_frames;
+            if position >= total {
+                shared.finished = true;
+                break;
+            }
+            let index = (position as usize).min(total_frames - 1);
+            let fraction = (position - index as f64) as f32;
+            let base = index * 2;
+            let next = (index + 1).min(total_frames - 1) * 2;
+            let sample = |channel: usize| {
+                let from = audio.samples[base + channel];
+                from + (audio.samples[next + channel] - from) * fraction
+            };
+            let (left, right) = self.dsp.process_frame(sample(0), sample(1));
+            shared.position_frames = (position + step).min(total);
+            shared.visualizer.push(&[(left + right) * 0.5]);
+            output[0] = left * gain;
+            output[1] = right * gain;
+        }
     }
 }
 
@@ -157,12 +152,12 @@ impl Iterator for EngineSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(right) = self.pending_right.take() {
-            return Some(right);
+        if self.cursor >= self.block.len() {
+            self.render_block();
         }
-        let (left, right) = self.next_frame();
-        self.pending_right = Some(right);
-        Some(left)
+        let sample = self.block[self.cursor];
+        self.cursor += 1;
+        Some(sample)
     }
 }
 
@@ -199,21 +194,30 @@ impl AudioEngine {
         }
     }
 
-    /// Открывает системное устройство в отдельном потоке. Если устройство
-    /// недоступно, позиция всё равно продвигается по часам в `tick`.
+    /// Держит системное устройство открытым в отдельном потоке и открывает его
+    /// заново, если оно пропало. Без устройства позиция идёт по часам в `tick`.
     pub fn start_device(&self) {
         let shared = self.shared.clone();
         let device_active = self.device_active.clone();
         std::thread::spawn(move || {
-            let mut sink = match DeviceSinkBuilder::open_default_sink() {
-                Ok(sink) => sink,
-                Err(_) => return,
-            };
-            sink.log_on_drop(false);
-            sink.mixer().add(EngineSource::new(shared));
-            device_active.store(true, Ordering::Release);
             loop {
-                std::thread::sleep(Duration::from_secs(1));
+                if let Ok(mut sink) = DeviceSinkBuilder::open_default_sink() {
+                    sink.log_on_drop(false);
+                    let heartbeat = Arc::new(AtomicU64::new(0));
+                    sink.mixer()
+                        .add(EngineSource::new(shared.clone(), heartbeat.clone()));
+                    device_active.store(true, Ordering::Release);
+                    let mut last = 0;
+                    let mut stalled = 0;
+                    while stalled < DEVICE_STALL_SECONDS {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let current = heartbeat.load(Ordering::Relaxed);
+                        stalled = if current == last { stalled + 1 } else { 0 };
+                        last = current;
+                    }
+                    device_active.store(false, Ordering::Release);
+                }
+                std::thread::sleep(Duration::from_secs(2));
             }
         });
     }
@@ -481,5 +485,33 @@ mod tests {
         engine.seek_ms(100);
         assert!(!engine.is_finished());
         assert_eq!(engine.position_ms(), 100);
+    }
+
+    #[test]
+    fn source_renders_blocks_applies_volume_and_reports_the_end() {
+        let engine = AudioEngine::new();
+        let audio = TrackAudio {
+            samples: vec![0.5; 200],
+            sample_rate: OUTPUT_RATE,
+        };
+        engine.set_output(0.5, false, FxParams::default());
+        engine.load(Some(Arc::new(audio)), true);
+        let heartbeat = Arc::new(AtomicU64::new(0));
+        let mut source = EngineSource::new(engine.shared.clone(), heartbeat.clone());
+
+        let first: Vec<f32> = source.by_ref().take(BLOCK_FRAMES * 2).collect();
+        assert!(first.iter().any(|sample| sample.abs() > 0.1));
+        assert!(first.iter().all(|sample| sample.abs() < 0.5));
+        assert_eq!(lock(&engine.shared).position_frames, BLOCK_FRAMES as f64);
+        assert!(!engine.is_finished());
+
+        let second: Vec<f32> = source.by_ref().take(BLOCK_FRAMES * 2).collect();
+        assert!(second[72..].iter().all(|sample| *sample == 0.0));
+        assert!(engine.is_finished());
+        assert_eq!(heartbeat.load(Ordering::Relaxed), 2);
+
+        engine.set_playing(false);
+        assert!(source.take(BLOCK_FRAMES * 2).all(|sample| sample == 0.0));
+        assert_eq!(heartbeat.load(Ordering::Relaxed), 3);
     }
 }

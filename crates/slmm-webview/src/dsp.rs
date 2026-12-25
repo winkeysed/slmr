@@ -548,7 +548,8 @@ impl SpectrumAnalyzer {
             }
             let db = 20.0 * magnitude.max(1e-7).log10();
             let byte = ((db + 100.0) / 70.0 * 255.0).clamp(0.0, 255.0);
-            self.smoothed[bin] = self.smoothed[bin] * 0.82 + byte * 0.18;
+            // Кадры идут на 30 Гц; 0.67 ≈ 0.82² — прежняя инерция при 60 Гц.
+            self.smoothed[bin] = self.smoothed[bin] * 0.67 + byte * 0.33;
             output[bin] = self.smoothed[bin].round().clamp(0.0, 255.0) as u8;
         }
         output

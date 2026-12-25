@@ -86,6 +86,114 @@ window.__TAURI__ = {
 };
 """
 
+# Подменяет Rust: хранит очередь и шлёт те же события, что AppService.
+NATIVE_BACKEND_MOCK = r"""
+(() => {
+  const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const listeners = {};
+  const lyrics = {};
+  const fake = window.__backend = {
+    calls: [],
+    state: {
+      revision: 1, muted: false, tracks: [], currentId: null, playing: false, loading: false,
+      positionMs: 0, durationMs: null, lyrics: null, findingLyrics: false, totalDurationMs: 0,
+      settings: {
+        version: 1, palette: 'mint', font: 'inter', lyricSize: 'normal', animations: true,
+        volume: 0.6000000238418579, shuffle: false, repeat: 'off', speed: 1, offsets: {}, visualizerMode: 'bars',
+        fx: {reverb: false, reverbMix: 0.41999998688697815, bass: false, bassGain: 6, lofi: false, pan8d: false},
+      },
+    },
+    emit(name, payload) { listeners[name]?.({payload: structuredClone(payload)}); },
+    push() {
+      const state = fake.state;
+      state.revision += 1;
+      state.totalDurationMs = state.tracks.reduce((sum, track) => sum + track.durationMs, 0);
+      fake.emit('player-state', state);
+      return structuredClone(state);
+    },
+    progress(positionMs, activeLine = null) {
+      const {revision, currentId, durationMs, playing, loading} = fake.state;
+      fake.state.positionMs = positionMs;
+      fake.emit('player-progress', {revision, currentId, durationMs, playing, loading, positionMs, activeLine});
+    },
+    add(title, artist = '', extra = {}) {
+      const id = `track-${fake.state.tracks.length + 1}`;
+      fake.state.tracks.push({
+        id, path: `${title}${artist ? ` (${artist})` : ''}.wav`, title, artist, format: 'WAV',
+        durationMs: 4000, error: false, lyricsSynced: null, lyricsSource: null,
+        coverPath: null, coverModified: null, ...extra,
+      });
+      if (!fake.state.currentId) fake.select(id, false);
+      return id;
+    },
+    select(id, playing) {
+      Object.assign(fake.state, {currentId: id, playing, positionMs: 0, durationMs: 4000, lyrics: lyrics[id] || null});
+    },
+    setLyrics(id, lines) {
+      lyrics[id] = {lines, synced: true, source: 'song.lrc', offsetMs: 0, activeLine: 0};
+      if (fake.state.currentId === id) fake.state.lyrics = lyrics[id];
+    },
+  };
+  const step = delta => {
+    const index = fake.state.tracks.findIndex(track => track.id === fake.state.currentId);
+    const count = fake.state.tracks.length;
+    fake.select(fake.state.tracks[(index + delta + count) % count].id, true);
+  };
+  const commands = {
+    player_get_state: () => structuredClone(fake.state),
+    player_play: () => { fake.state.playing = true; return fake.push(); },
+    player_pause: () => { fake.state.playing = false; return fake.push(); },
+    player_select_track: ({id, play}) => { fake.select(id, play); return fake.push(); },
+    player_next: () => { step(1); return fake.push(); },
+    player_previous: () => { step(-1); return fake.push(); },
+    player_seek_ms: ({positionMs}) => { fake.progress(positionMs); return structuredClone(fake.state); },
+    player_remove_track: ({id}) => {
+      fake.state.tracks = fake.state.tracks.filter(track => track.id !== id);
+      if (fake.state.currentId === id) fake.select(fake.state.tracks[0]?.id ?? null, false);
+      return fake.push();
+    },
+    player_clear_queue: () => { fake.state.tracks = []; fake.select(null, false); return fake.push(); },
+    player_patch_settings: ({patch}) => {
+      const {muted, ...settings} = patch;
+      fake.state.muted = muted;
+      Object.assign(fake.state.settings, settings);
+      return fake.push();
+    },
+    player_attach_cover: ({trackId}) => {
+      Object.assign(fake.state.tracks.find(track => track.id === trackId), {coverPath: 'picked.png', coverModified: 2});
+      return fake.push();
+    },
+    player_inspect_paths: ({paths}) => paths.map(path => {
+      const fileName = path.split('/').pop();
+      return {sourcePath: path, fileName, title: fileName.replace('.wav', ''), artist: ''};
+    }),
+    player_import_tracks: ({tracks}) => {
+      for (const track of tracks) fake.add(track.title, track.artist);
+      return fake.push();
+    },
+    player_find_lyrics: () => {
+      fake.setLyrics(fake.state.currentId, [{time: 0, text: 'Downloaded'}]);
+      return fake.push();
+    },
+    library_read: () => Uint8Array.from(atob(PIXEL), char => char.charCodeAt(0)),
+  };
+  window.__audioContexts = 0;
+  window.AudioContext = class { constructor() { window.__audioContexts += 1; } };
+  window.__TAURI__ = {
+    core: {
+      isTauri: () => true,
+      invoke: async (command, args = {}) => {
+        fake.calls.push({command, args: structuredClone(args)});
+        if (!commands[command]) throw new Error(command);
+        return commands[command](args);
+      },
+    },
+    dialog: {open: async options => options.directory ? 'C:/Music/D.wav' : options.multiple ? ['C:/input/C.wav'] : 'C:/input/C.png'},
+    event: {listen: async (name, handler) => { listeners[name] = handler; }},
+  };
+})();
+"""
+
 
 class PlayerRegressions(unittest.TestCase):
     @classmethod
@@ -423,260 +531,147 @@ class PlayerRegressions(unittest.TestCase):
         self.assertEqual(self.page.locator(".track-item").count(), 2)
         self.assertEqual(self.errors, [])
 
-    def test_native_library_restores_and_saves_automatic_lyrics(self) -> None:
-        import base64
-        import json
-        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-        files = {
-            "A.wav": wav_bytes(),
-            "synced/A.lrc": b"[00:00.00]Sidecar",
-            "A.png": pixel,
-            "cover.png": pixel,
-            "B.wav": wav_bytes(),
-        }
-        encoded = {name: base64.b64encode(contents).decode() for name, contents in files.items()}
-        self.open_player("""
-            window.__nativeCalls = [];
-            window.__libraryWrites = [];
-            const FILES = PAYLOAD;
-            const bytes = path => Uint8Array.from(atob(FILES[path]), char => char.charCodeAt(0));
-            const entries = Object.keys(FILES).map(path => ({
-                path, name: path.split('/').pop(), size: 1, lastModified: 1,
-                kind: path.endsWith('.wav') ? 'audio' : path.endsWith('.lrc') ? 'lyrics' : 'image',
-            }));
-            window.fetch = async () => ({
-                ok: true,
-                json: async () => [{syncedLyrics: '[00:00.00]Downloaded'}],
-            });
-            window.__TAURI__ = {
-                core: {
-                    isTauri: () => true,
-                    invoke: async (command, args = {}) => {
-                        window.__nativeCalls.push({command, args});
-                        if (command === 'library_snapshot') return {root: 'managed', files: entries};
-                        if (command === 'library_read') return Array.from(bytes(args.path));
-                        if (command === 'library_write_lyrics') {
-                            window.__libraryWrites.push(args);
-                            const name = args.trackPath.replace(/[.][^.]+$/, args.synced ? '.lrc' : '.txt');
-                            const path = `synced/${name}`;
-                            return {path, name, size: 1, lastModified: 2, kind: 'lyrics'};
-                        }
-                        throw new Error(command);
-                    },
-                },
-                dialog: {open: async () => null},
-                event: {listen: async () => {}},
-            };
-        """.replace("PAYLOAD", json.dumps(encoded)))
+    def calls(self, command: str) -> list[dict]:
+        return self.page.evaluate(
+            "command => window.__backend.calls.filter(call => call.command === command).map(call => call.args)",
+            command,
+        )
+
+    def test_native_playback_queue_and_cover_come_from_rust(self) -> None:
+        self.open_player(NATIVE_BACKEND_MOCK + """
+            window.__backend.add('A', 'Artist', {coverPath: 'A.png', coverModified: 1});
+            window.__backend.add('B');
+            window.__backend.setLyrics('track-1', [{time: 0, text: 'First'}, {time: 2000, text: 'Second'}]);
+        """)
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
-        self.page.wait_for_function("window.__libraryWrites.length === 1")
-        self.assertEqual(self.page.locator("#lyrics-lines").text_content(), "Sidecar")
         self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
-        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
-        write = self.page.evaluate("window.__libraryWrites[0]")
-        self.assertEqual(write["trackPath"], "B.wav")
-        self.assertTrue(write["synced"])
-        self.assertIn("Downloaded", write["contents"])
-        self.page.locator(".track-main").nth(1).click()
+        self.assertEqual(self.page.locator("html").get_attribute("data-palette"), "mint")
+        self.assertEqual(self.page.locator("#volume").input_value(), "0.6")
+        self.assertEqual(self.page.locator("#duration").text_content(), "0:04")
+        self.assertEqual(self.calls("player_patch_settings"), [])
+
+        self.page.locator("#play").click()
+        self.page.wait_for_function("document.body.classList.contains('is-playing')")
+        self.page.evaluate("window.__backend.progress(2100, 1)")
+        self.assertEqual(self.page.locator(".lyric-line.active").text_content(), "Second")
+        self.assertEqual(self.page.locator("#current-time").text_content(), "0:02")
+        self.page.keyboard.press("Home")
+        self.page.wait_for_function("window.__backend.state.positionMs === 0")
+        self.assertEqual(self.calls("player_seek_ms"), [{"positionMs": 0}])
+
+        self.page.locator("#next").click()
         self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'B'")
-        self.assertEqual(self.page.locator("#lyrics-lines").text_content(), "Downloaded")
-        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
-        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
+        self.assertEqual(self.calls("player_next"), [{"manual": True}])
+        self.assertTrue(self.page.locator("#mini-cover").evaluate("image => image.hidden"))
+        self.page.locator("#play").click()
+        self.page.wait_for_function("!document.body.classList.contains('is-playing')")
+        self.page.locator(".track-main").nth(0).click()
+        self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'A'")
+        self.assertEqual(self.calls("player_select_track"), [{"id": "track-1", "play": True}])
+
+        # A late snapshot must not roll the interface back.
+        self.page.evaluate("window.__backend.emit('player-state', {...window.__backend.state, revision: 1, currentId: 'track-2'})")
+        self.assertEqual(self.page.locator("#mini-title").inner_text(), "A")
+
+        # WebView neither decodes audio nor reads audio files over IPC.
+        self.assertEqual(self.calls("library_read"), [{"path": "A.png"}])
+        self.assertEqual(self.page.evaluate("window.__audioContexts"), 0)
+        self.assertFalse(self.page.locator("#audio").evaluate("audio => Boolean(audio.currentSrc)"))
+
+        self.page.locator(".track-item").nth(0).hover()
+        self.page.locator(".remove-track").nth(0).click()
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+        self.page.locator("#clear-queue").click()
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 0")
         self.assertEqual(self.errors, [])
 
-    def test_native_dialog_drop_imports_and_lyrics_attachment(self) -> None:
-        import base64
-        import json
-        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-        encoded = {
-            "audio": base64.b64encode(wav_bytes()).decode(),
-            "cover": base64.b64encode(pixel).decode(),
-        }
-        self.open_player("""
-            window.__entries = [];
-            window.__imports = [];
-            window.__inspects = [];
-            window.__nativeCalls = [];
-            window.__lyricsWrites = [];
-            const DATA = PAYLOAD;
-            const bytes = kind => Uint8Array.from(atob(DATA[kind]), char => char.charCodeAt(0));
-            const entry = path => ({
-                path, name: path.split('/').pop(), size: 1, lastModified: 1,
-                kind: path.endsWith('.wav') ? 'audio' : path.endsWith('.lrc') ? 'lyrics' : 'image',
-            });
-            const candidatesFor = paths => {
-                window.__inspects.push(paths);
-                if (paths.includes('C:/Music')) {
-                    return [{sourcePath: 'C:/Music/D.wav', fileName: 'D.wav', title: 'D', artist: ''}];
+    def test_native_settings_migrate_once_and_slider_updates_are_coalesced(self) -> None:
+        self.open_player(NATIVE_BACKEND_MOCK + """
+            if (!localStorage.getItem('slmr-web-settings-in-rust')) {
+                localStorage.setItem('slmr-web-settings-v1', JSON.stringify({
+                    palette: 'sunset', volume: 0.3, speed: 0.8, offsets: {song: 200}, fx: {reverb: true, reverbMix: 0.5},
+                }));
+            }
+            window.__backend.add('A');
+        """)
+        self.page.wait_for_function("window.__backend.calls.some(call => call.command === 'player_patch_settings')")
+        patch = self.calls("player_patch_settings")[0]["patch"]
+        self.assertEqual((patch["palette"], patch["volume"], patch["speed"]), ("sunset", 0.3, 0.8))
+        self.assertEqual(patch["offsets"], {"song": 200})
+        self.assertTrue(patch["fx"]["reverb"])
+
+        self.page.evaluate("""
+            () => {
+                window.__backend.calls.length = 0;
+                const volume = document.querySelector('#volume');
+                for (let index = 1; index <= 50; index += 1) {
+                    volume.value = String(index / 50);
+                    volume.dispatchEvent(new Event('input', {bubbles: true}));
                 }
-                if (paths.some(path => path.includes('drop'))) {
-                    return [{sourcePath: 'C:/drop/E.wav', fileName: 'E.wav', title: 'E', artist: 'Drop Artist'}];
-                }
-                return [{sourcePath: 'C:/input/C.wav', fileName: 'C.wav', title: 'C', artist: ''}];
-            };
-            window.fetch = async () => ({
-                ok: true,
-                json: async () => [{syncedLyrics: '[00:00.00]Downloaded'}],
+            }
+        """)
+        self.page.wait_for_function("window.__backend.state.settings.volume === 1")
+        self.assertLessEqual(len(self.calls("player_patch_settings")), 2)
+        self.page.locator("#mute").click()
+        self.page.wait_for_function("window.__backend.state.muted")
+        self.page.locator("#fx-toggle").click()
+        self.page.locator("#fx-bass").click()
+        self.page.wait_for_function("window.__backend.state.settings.fx.bass")
+        self.assertEqual(self.page.locator("#volume-icon").get_attribute("href"), "#i-mute")
+
+        self.page.reload()
+        self.page.wait_for_function("document.documentElement.dataset.palette === 'mint'")
+        self.assertEqual(self.errors, [])
+
+    def test_native_visualizer_draws_frames_from_rust(self) -> None:
+        self.open_player(NATIVE_BACKEND_MOCK + "window.__backend.add('A');")
+        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
+        self.page.locator("#play").click()
+        self.page.wait_for_function("document.body.classList.contains('is-playing')")
+        painted = """level => new Promise(resolve => {
+            window.__backend.emit('player-visualizer', {
+                spectrum: Array(128).fill(level), waveform: Array(256).fill(128),
             });
-            window.__TAURI__ = {
-                core: {
-                    isTauri: () => true,
-                    invoke: async (command, args = {}) => {
-                        window.__nativeCalls.push({command, args});
-                        if (command === 'library_snapshot') return {root: 'managed', files: window.__entries};
-                        if (command === 'library_inspect') return candidatesFor(args.paths);
-                        if (command === 'library_import') {
-                            window.__imports.push(args.tracks);
-                            for (const track of args.tracks) {
-                                const stem = `${track.title}${track.artist ? ` (${track.artist})` : ''}`;
-                                window.__entries.push(entry(`${stem}.wav`));
-                            }
-                            return {root: 'managed', files: window.__entries};
-                        }
-                        if (command === 'library_read') return bytes(args.path.endsWith('.png') ? 'cover' : 'audio');
-                        if (command === 'library_write_lyrics') {
-                            window.__lyricsWrites.push(args);
-                            return entry(`synced/${args.trackPath.replace(/[.][^.]+$/, '.lrc')}`);
-                        }
-                        if (command === 'library_attach_cover') return entry('Edited C (Artist C).png');
-                        if (command === 'library_fetch_cover') throw new Error('offline');
-                        throw new Error(command);
-                    },
-                },
-                dialog: {open: async options => {
-                    if (options.directory) return 'C:/Music';
-                    if (options.multiple === false && options.filters?.[0]?.extensions?.includes('png')) return 'C:/input/C.png';
-                    return ['C:/input/C.wav'];
-                }},
-                event: {listen: async (name, handler) => { window.__dropHandler = handler; }},
-            };
-        """.replace("PAYLOAD", json.dumps(encoded)))
+            setTimeout(() => {
+                const canvas = document.querySelector('#visualizer-canvas');
+                const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+                let count = 0;
+                for (let index = 3; index < pixels.length; index += 4) count += pixels[index] > 100;
+                resolve(count);
+            }, 400);
+        })"""
+        quiet = self.page.evaluate(painted, 0)
+        loud = self.page.evaluate(painted, 240)
+        self.assertGreater(loud, quiet * 3)
+        self.assertEqual(self.errors, [])
+
+    def test_native_import_cover_and_lyrics_commands(self) -> None:
+        self.open_player(NATIVE_BACKEND_MOCK)
         self.page.locator("#add-files").click()
         self.page.locator("#metadata-dialog").wait_for(state="visible")
-        title = self.page.locator('.metadata-row [data-field="title"]')
-        artist = self.page.locator('.metadata-row [data-field="artist"]')
-        self.assertEqual(title.input_value(), "C")
-        self.assertEqual(artist.input_value(), "")
-        title.fill("Edited C")
-        artist.fill("Artist C")
-        self.page.locator("#metadata-confirm").click()
-        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 1")
-        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
+        self.page.locator('.metadata-row [data-field="title"]').fill("Edited C")
+        self.page.locator('.metadata-row [data-field="artist"]').fill("Artist C")
+        self.confirm_metadata()
         self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'Edited C'")
-        self.assertEqual(self.page.locator("#mini-artist").inner_text(), "Artist C")
-        self.page.wait_for_function(
-            "window.__lyricsWrites.some(write => write.trackPath === 'Edited C (Artist C).wav' && write.synced)"
-        )
-        self.page.wait_for_function(
-            "window.__nativeCalls.some(call => call.command === 'library_fetch_cover'"
-            " && call.args.trackPath === 'Edited C (Artist C).wav'"
-            " && call.args.title === 'Edited C' && call.args.artist === 'Artist C')"
-        )
-
-        # Cancelling the dialog must not import anything.
         self.page.locator("#add-files").click()
         self.page.locator("#metadata-dialog").wait_for(state="visible")
         self.page.locator("#metadata-cancel").click()
-        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
-        self.assertEqual(self.page.locator(".track-item").count(), 1)
-        self.assertEqual(len(self.page.evaluate("window.__imports")), 1)
-
         self.page.locator("#add-folder").click()
-        self.page.locator("#metadata-dialog").wait_for(state="visible")
-        self.assertEqual(self.page.locator('.metadata-row [data-field="title"]').input_value(), "D")
-        self.page.locator("#metadata-confirm").click()
-        self.page.wait_for_function("document.querySelectorAll('.track-item').length === 2")
-        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
-
-        self.page.evaluate("window.__dropHandler({payload: {paths: ['C:/drop/E.wav']}})")
-        self.page.locator("#metadata-dialog").wait_for(state="visible")
-        self.assertEqual(self.page.locator('.metadata-row [data-field="title"]').input_value(), "E")
-        self.assertEqual(self.page.locator('.metadata-row [data-field="artist"]').input_value(), "Drop Artist")
-        self.page.locator("#metadata-confirm").click()
+        self.confirm_metadata()
+        self.page.evaluate("window.__backend.emit('tauri://drag-drop', {paths: ['C:/drop/E.wav']})")
+        self.confirm_metadata()
         self.page.wait_for_function("document.querySelectorAll('.track-item').length === 3")
-        self.page.wait_for_function("document.querySelector('#metadata-dialog').hidden")
-
-        imports = self.page.evaluate("window.__imports")
-        self.assertEqual(imports, [
+        self.assertEqual([call["tracks"] for call in self.calls("player_import_tracks")], [
             [{"sourcePath": "C:/input/C.wav", "title": "Edited C", "artist": "Artist C"}],
             [{"sourcePath": "C:/Music/D.wav", "title": "D", "artist": ""}],
-            [{"sourcePath": "C:/drop/E.wav", "title": "E", "artist": "Drop Artist"}],
+            [{"sourcePath": "C:/drop/E.wav", "title": "E", "artist": ""}],
         ])
-        self.assertEqual(
-            self.page.evaluate("window.__inspects"),
-            [["C:/input/C.wav"], ["C:/input/C.wav"], ["C:/Music"], ["C:/drop/E.wav"]],
-        )
-
-        self.page.locator(".track-main").nth(0).click()
-        self.page.wait_for_function("document.querySelector('#mini-title').textContent === 'Edited C'")
         self.page.locator("#mini-cover-button").click()
         self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
-        cover = self.page.evaluate("window.__nativeCalls.find(call => call.command === 'library_attach_cover')")
-        self.assertEqual(cover["args"], {"sourcePath": "C:/input/C.png", "trackPath": "Edited C (Artist C).wav"})
+        self.assertEqual(self.calls("player_attach_cover"), [{"trackId": "track-1", "sourcePath": "C:/input/C.png"}])
+        self.page.locator("#find-lyrics").click()
+        self.page.wait_for_function("document.querySelector('#lyrics-lines').textContent === 'Downloaded'")
         self.assertEqual(self.errors, [])
-
-
-    def test_native_downloads_missing_cover_by_track_title(self) -> None:
-        import base64
-        import json
-        pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-        encoded = {
-            "audio": base64.b64encode(wav_bytes()).decode(),
-            "cover": base64.b64encode(pixel).decode(),
-        }
-        self.open_player("""
-            window.__nativeCalls = [];
-            const DATA = PAYLOAD;
-            const bytes = kind => Array.from(atob(DATA[kind]), char => char.charCodeAt(0));
-            const entries = [
-                {path: 'One More Time (Daft Punk).wav', name: 'One More Time (Daft Punk).wav', size: 1, lastModified: 1, kind: 'audio'},
-                {path: 'Covered Song.wav', name: 'Covered Song.wav', size: 1, lastModified: 1, kind: 'audio'},
-                {path: 'Covered Song.jpg', name: 'Covered Song.jpg', size: 1, lastModified: 1, kind: 'image'},
-            ];
-            window.fetch = async () => { throw new Error('offline'); };
-            window.__TAURI__ = {
-                core: {
-                    isTauri: () => true,
-                    invoke: async (command, args = {}) => {
-                        window.__nativeCalls.push({command, args});
-                        if (command === 'library_snapshot') return {root: 'managed', files: entries};
-                        if (command === 'library_read') {
-                            const image = args.path.endsWith('.png') || args.path.endsWith('.jpg');
-                            return bytes(image ? 'cover' : 'audio');
-                        }
-                        if (command === 'library_fetch_cover') {
-                            return {
-                                path: 'One More Time (Daft Punk).png',
-                                name: 'One More Time (Daft Punk).png',
-                                size: 1,
-                                lastModified: 2,
-                                kind: 'image',
-                            };
-                        }
-                        throw new Error(command);
-                    },
-                },
-                dialog: {open: async () => null},
-                event: {listen: async () => {}},
-            };
-        """.replace("PAYLOAD", json.dumps(encoded)))
-        self.page.wait_for_function("window.__nativeCalls.some(call => call.command === 'library_fetch_cover')")
-        self.page.wait_for_function("document.querySelector('#mini-cover').naturalWidth === 1")
-        self.assertFalse(self.page.locator("#now-cover").evaluate("image => image.hidden"))
-        calls = [
-            call for call in self.page.evaluate("window.__nativeCalls")
-            if call["command"] == "library_fetch_cover"
-        ]
-        self.assertEqual(calls, [{
-            "command": "library_fetch_cover",
-            "args": {
-                "trackPath": "One More Time (Daft Punk).wav",
-                "title": "One More Time",
-                "artist": "Daft Punk",
-            },
-        }])
-        self.assertEqual(self.errors, [])
-
 
     def test_browser_cover_picker(self) -> None:
         import base64

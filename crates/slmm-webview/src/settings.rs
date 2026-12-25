@@ -182,6 +182,9 @@ impl Settings {
         if let Some(value) = patch.speed {
             self.speed = value;
         }
+        if let Some(value) = patch.offsets {
+            self.offsets = value;
+        }
         if let Some(value) = patch.visualizer_mode {
             self.visualizer_mode = value;
         }
@@ -293,6 +296,7 @@ pub struct SettingsPatch {
     pub shuffle: Option<bool>,
     pub repeat: Option<String>,
     pub speed: Option<f32>,
+    pub offsets: Option<BTreeMap<String, i64>>,
     pub visualizer_mode: Option<String>,
     pub fx: Option<FxPatch>,
     /// Громкость выключена только на время сеанса и не записывается на диск.
